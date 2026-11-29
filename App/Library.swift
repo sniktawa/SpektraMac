@@ -35,8 +35,37 @@ struct LibraryItem: Codable, Identifiable, Hashable {
     var importDate: Date
     /// The photo's settings (``Controls/preset()``), once changed in Edit; nil carries over the last.
     var controlsPreset: Data?
+    var exposure: ProjectExposure?
+
+    var savedExposure: ProjectExposure {
+        if let exposure { return exposure }
+        return controlsPreset.flatMap(ProjectExposure.legacy) ?? .asShot
+    }
 
     var isEdited: Bool { controlsPreset != nil }
+}
+
+/// Older projects saved a metering mark plus an offset. Resolve it on the source pixels,
+/// including when an older photo goes straight to batch export.
+private struct LegacyExposure: Decodable {
+    let exposureMark: Int
+    let exposureOffsetEV: Double
+}
+
+struct ProjectExposure: Codable, Hashable {
+    var offset: Double
+    var mark: Int?
+    static let asShot = ProjectExposure(offset: 0)
+
+    static func legacy(_ data: Data) -> ProjectExposure? {
+        guard let old = try? JSONDecoder().decode(LegacyExposure.self, from: data) else { return nil }
+        return ProjectExposure(offset: old.exposureOffsetEV, mark: old.exposureMark)
+    }
+
+    func stops(in readings: MeteringReadings) -> Double {
+        guard let mark, MeteringMark(rawValue: mark) != nil else { return offset }
+        return offset + (readings.ev.prefix(mark + 1).compactMap { $0 }.last ?? 0)
+    }
 }
 
 /// A project as it's saved: a JSON file of its photos.
@@ -84,7 +113,7 @@ final class LibraryModel {
     let photos: PhotoModel
     let presets = PresetLibrary()
     /// The edits Copy Edits took, for Paste.
-    var copiedEdits: (controls: Controls, groups: Set<PhotoModel.Adjustment>)?
+    var copiedEdits: (controls: Controls, exposure: ProjectExposure, groups: Set<PhotoModel.Adjustment>)?
     /// The Copy Edits or Save Preset sheet, while it's up.
     var groupsSheet: GroupsSheet?
     /// Where the project is saved: the default project in the app's own folder until one is chosen.
@@ -99,12 +128,14 @@ final class LibraryModel {
 
     init(photos: PhotoModel) {
         self.photos = photos
-        projectURL = Self.defaultProjectURL
-        if let data = UserDefaults.standard.data(forKey: Self.lastProjectKey), let url = Self.resolve(data) {
+        projectURL = AppDelegate.isUITesting
+            ? URL.temporaryDirectory.appending(path: "UITest-\(UUID()).spektraproject")
+            : Self.defaultProjectURL
+        if !AppDelegate.isUITesting, let data = UserDefaults.standard.data(forKey: Self.lastProjectKey), let url = Self.resolve(data) {
             projectURL = url
         }
         load(from: projectURL)
-        photos.onControlsChanged = { [weak self] url, controls in self?.store(controls, for: url) }
+        photos.onControlsChanged = { [weak self] url, controls, exposure in self?.store(controls, exposure: exposure, for: url) }
         photos.onFinishedRender = { [weak self] url, image in self?.storeRenderedThumbnail(image, for: url) }
     }
 
@@ -143,7 +174,7 @@ final class LibraryModel {
         let neighbours = shown.firstIndex(where: { $0.id == item.id }).map { index in
             [index + 1, index - 1].filter(shown.indices.contains).compactMap { self.url(of: shown[$0]) }
         } ?? []
-        photos.open(url, controls: controls, placeholder: thumbnails[item.id], preloading: neighbours)
+        photos.open(url, controls: controls, exposure: item.savedExposure, placeholder: thumbnails[item.id], preloading: neighbours)
         step = .edit
     }
 
@@ -169,7 +200,7 @@ final class LibraryModel {
 
     /// Asks for photos or folders of them with the standard Open panel, which previews them
     /// (Quick Look with the space bar, thumbnails in its gallery view).
-    func presentImport() {
+    func presentImport(edit: Bool = false) {
         let panel = NSOpenPanel()
         panel.title = "Import Photos"
         panel.prompt = "Import"
@@ -185,7 +216,7 @@ final class LibraryModel {
                 await panel.begin()
             }
             guard response == .OK else { return }
-            await importPhotos(panel.urls)
+            await importPhotos(panel.urls, edit: edit)
         }
     }
 
@@ -195,14 +226,14 @@ final class LibraryModel {
         isImporting = true
         status = "Importing…"
         defer { isImporting = false }
-        let known = Set(items.map(\.path))
         let found = await Task.detached(priority: .userInitiated) { Self.photoFiles(in: urls) }.value
+        var known = Set(items.map(\.path))
         var added: [LibraryItem] = []
         let now = Date()
         let roots = Set(found.map(\.1))
         // Held until the thumbnails are made: a folder's .thm files are only readable through it.
         let scopedRoots = roots.filter { $0.startAccessingSecurityScopedResource() }
-        for (file, _) in found where !known.contains(file.path(percentEncoded: false)) {
+        for (file, _) in found where known.insert(file.path(percentEncoded: false)).inserted {
             guard let bookmark = Self.bookmark(for: file) else {
                 logger.error("Could not keep \(file.path(percentEncoded: false), privacy: .public)")
                 continue
@@ -253,6 +284,7 @@ final class LibraryModel {
     /// Forgets the photos' own settings: they take the last ones again when opened.
     func resetSettings(_ ids: Set<LibraryItem.ID>) {
         for index in items.indices where ids.contains(items[index].id) {
+            items[index].exposure = nil
             items[index].controlsPreset = nil
         }
         scheduleSave()
@@ -320,8 +352,9 @@ final class LibraryModel {
         return items.firstIndex { $0.path == path }
     }
 
-    private func store(_ controls: Controls, for url: URL) {
+    private func store(_ controls: Controls, exposure: Double, for url: URL) {
         guard let index = itemIndex(for: url), let preset = try? controls.preset() else { return }
+        items[index].exposure = ProjectExposure(offset: exposure)
         items[index].controlsPreset = preset
         scheduleSave()
     }

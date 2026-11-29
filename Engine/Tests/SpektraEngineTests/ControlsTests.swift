@@ -12,20 +12,21 @@ private let controlNames = Mirror(reflecting: Controls()).children.compactMap(\.
 /// Each adjustment's group as the panel titles it, which is also its controls' Undo name: the
 /// stocks' and the framing's controls each have one of their own.
 private let adjustmentTitles: [Controls.Adjustment: Set<String>] = [
-    .stocks: ["Film", "Paper", "Print or Film"], .exposure: ["Exposure"], .cameraDiffusion: ["Lens Diffusion"],
+    .stocks: ["Film", "Paper", "Print or Film", "Development"], .exposure: ["Exposure"], .cameraDiffusion: ["Lens Diffusion"],
     .halation: ["Halation"], .couplers: ["Couplers"], .grain: ["Grain"], .contrast: ["Contrast"], .enlarger: ["Enlarger"],
     .vignette: ["Vignette"], .burn: ["Burn"], .enlargerDiffusion: ["Enlarger Diffusion"], .glare: ["Glare"],
     .scanLook: ["Scanned Print"], .crop: ["Rotate", "Straighten", "Crop"],
 ]
 
-/// The controls as their preset's JSON object.
+/// Every stored property of the controls, as a JSON object: their preset's.
 private func json(_ controls: Controls) throws -> [String: Any] {
-    try JSONSerialization.jsonObject(with: controls.preset()) as! [String: Any]
+    try JSONSerialization.jsonObject(with: JSONEncoder().encode(controls)) as! [String: Any]
 }
 
 /// Controls with every stored property away from its default, whatever they are, through the
 /// preset's JSON: each number moved by 1 (whole numbers kept whole, so the exposure mark becomes
-/// the next one) and each Boolean flipped, nested ones too, and the stock names changed.
+/// the next one) and each Boolean flipped, nested ones too, the stock names changed, and the
+/// development times, which a preset leaves out at their default, given.
 private func variedControls() throws -> Controls {
     func vary(_ value: Any) -> Any {
         switch value {
@@ -39,6 +40,8 @@ private func variedControls() throws -> Controls {
     var varied = try json(Controls()).mapValues(vary)
     varied["film"] = "kodak_gold_200"
     varied["paper"] = "kodak_2383"
+    varied["filmDevelopmentTime"] = 9.0
+    varied["paperDevelopmentTime"] = 7.0
     return try Controls(preset: JSONSerialization.data(withJSONObject: varied))
 }
 
@@ -59,8 +62,8 @@ private func readings(centreWeighted ev: Double) -> MeteringReadings {
     MeteringReadings(luminance: [Double](repeating: 0.184 * exp2(-ev), count: 16), width: 4, height: 4, regions: nil)
 }
 
-/// Every stored property is reset by exactly one adjustment, to
-/// the defaults it's given: a new control fails here until it's placed in one.
+/// Every stored property is reset by exactly
+/// one adjustment, to the defaults it's given: a new control fails here until it's placed in one.
 @Test func everyControlIsResetByOneAdjustment() throws {
     let (defaults, varied) = (Controls(), try variedControls())
     let (defaultValues, variedValues) = (values(defaults), values(varied))
@@ -92,6 +95,30 @@ private func readings(centreWeighted ev: Double) -> MeteringReadings {
     }
 }
 
+/// A change's Undo name is its group's title in the panel: an adjustment's for a change to the
+/// controls it resets, and their own for the stocks, Print | Film and the development times, which
+/// no adjustment resets. A step that changes several groups is named by the stocks first: choosing
+/// a film, even one whose saved defaults set every control, and choosing a paper.
+@Test func undoNamesAreTheGroupsTitles() throws {
+    #expect(Controls.Adjustment.allCases.map(\.name) == [
+        "Film & Paper", "Exposure", "Lens Diffusion", "Halation", "Couplers", "Grain", "Contrast", "Enlarger", "Vignette", "Burn",
+        "Enlarger Diffusion", "Glare", "Scanned Print", "Crop",
+    ])
+    func name(_ change: (inout Controls) -> Void) -> String {
+        var changed = Controls()
+        change(&changed)
+        return Controls.groupName(changedFrom: Controls(), to: changed)
+    }
+    #expect(name { $0.film = "kodak_gold_200" } == "Film")
+    #expect(name { $0.paper = "kodak_2383" } == "Paper")
+    #expect(name { $0.scanFilm = true } == "Print or Film")
+    #expect(name { $0.filmDevelopmentTime = 9 } == "Development")
+    #expect(name { $0.paperDevelopmentTime = 7 } == "Development")
+    #expect(name { $0.grainSize = 0.5 } == "Grain")
+    #expect(Controls.groupName(changedFrom: Controls(), to: try variedControls()) == "Film")
+    #expect(name { $0 = $0.choosing(paper: "kodak_2383"); $0.paperDevelopmentTime = 7 } == "Paper")
+}
+
 /// Every stored property has an Undo name of its own group, not the catch-all "Settings".
 @Test func everyControlHasAnUndoName() throws {
     let varied = try variedControls()
@@ -102,11 +129,12 @@ private func readings(centreWeighted ev: Double) -> MeteringReadings {
     #expect(Controls.groupName(changedFrom: Controls(), to: Controls()) == "Settings")
 }
 
-/// Choosing each film sets its target paper if it has one, and views exactly the slides directly,
-/// leaving every other control as it was.
+/// Choosing each film sets its target paper if it has one (Double-X, whose profile names none,
+/// the black-and-white print film), develops the film and a paper it set their standard way, and
+/// views exactly the slides directly, leaving every other control as it was.
 @Test func choosingAFilmSetsItsPaperAndViewsSlides() throws {
     let films = try Profile.stocks().map(Profile.load).map(\.info).filter { $0.stage == .filming }
-    #expect(films.count == 20)
+    #expect(films.count == 22)
     var start = try variedControls()
     start.paper = "kodak_2393"  // no film's target print
     var slides: [String] = []
@@ -114,14 +142,18 @@ private func readings(centreWeighted ev: Double) -> MeteringReadings {
         let chosen = start.choosing(film: film.stock, from: films)
         var expected = start
         expected.film = film.stock
-        expected.paper = film.targetPrint ?? start.paper
+        expected.filmDevelopmentTime = nil
+        if let paper = film.stock == "kodak_doublex" ? "kodak_2302" : film.targetPrint {
+            expected.paper = paper
+            expected.paperDevelopmentTime = nil
+        }
         expected.scanFilm = chosen.scanFilm
         #expect(chosen == expected, "\(film.stock)")
         if chosen.scanFilm {
             slides.append(film.stock)
         }
     }
-    #expect(slides.sorted() == ["fujifilm_provia_100f", "fujifilm_velvia_100", "kodak_ektachrome_100", "kodak_kodachrome_64"])
+    #expect(slides.sorted() == ["fujifilm_provia_100f", "fujifilm_velvia_100", "kodak_ektachrome_100", "kodak_kodachrome_64", "kodak_trix"])
     // A film that isn't there: only the film changes.
     #expect(start.choosing(film: "unknown", from: films).paper == start.paper)
 }
@@ -148,22 +180,38 @@ private func readings(centreWeighted ev: Double) -> MeteringReadings {
     #expect(unchanged.controls == Controls() && unchanged.changed.isEmpty)
 }
 
-/// The Exposure slider lands on a mark within ``Controls/exposureSnap`` of it, and elsewhere keeps
-/// the nearest mark and the offset from it, which the next photo's reading of that mark takes.
-@Test func exposureLandsOnANearbyMark() {
-    let metered = readings(centreWeighted: 2)
-    #expect(abs(metered.ev[MeteringMark.centreWeighted.rawValue]! - 2) < 1e-12)
-    for (ev, mark) in [(1.86, MeteringMark.centreWeighted), (2.0, .centreWeighted), (2.14, .centreWeighted),
-                       (-0.14, .asShot), (0.1, .asShot)] {
-        let set = Controls().settingExposure(ev, readings: metered)
-        #expect(set.exposureMark == mark && set.exposureOffsetEV == 0, "\(ev)")
+/// A preset carries no exposure, as the exposure is the photo's, not the look's: a film's saved
+/// defaults and the settings the app quits with are presets too, so neither moves it. One written
+/// while the exposure was a control has an `exposureEV` key, and still opens, to the same look.
+@Test func presetsCarryNoExposure() throws {
+    var controls = Controls()
+    controls.grainSize = 0.5
+    let written = try #require(JSONSerialization.jsonObject(with: controls.preset()) as? [String: Any])
+    #expect(written["exposureEV"] == nil)
+    #expect(try Controls(preset: controls.preset()) == controls)
+    var old = written
+    old["exposureEV"] = 1.5
+    #expect(try Controls(preset: JSONSerialization.data(withJSONObject: old)) == controls)
+}
+
+/// The exposure is the edit's, beside the look, and in the Exposure group: that group's reset puts
+/// it back with the group's controls, no other group's does, and a change to it is named Exposure,
+/// after the stocks and before the other groups, as the group's own controls are.
+@Test func exposureIsInTheExposureGroup() throws {
+    let (edit, defaults) = (Edit(controls: try variedControls(), exposureEV: 1.5), Edit())
+    for adjustment in Controls.Adjustment.allCases {
+        let reset = edit.resetting(adjustment, to: defaults)
+        #expect(reset.controls == edit.controls.resetting(adjustment, to: defaults.controls), "\(adjustment)")
+        #expect(reset.exposureEV == (adjustment == .exposure ? 0 : 1.5), "\(adjustment)")
     }
-    let over = Controls().settingExposure(2.5, readings: metered)
-    #expect(over.exposureMark == .centreWeighted && abs(over.exposureOffsetEV - 0.5) < 1e-12)
-    #expect(abs(over.exposureEV(readings: metered) - 2.5) < 1e-12)
-    #expect(abs(over.exposureEV(readings: readings(centreWeighted: -3)) - -2.5) < 1e-12)
-    let under = Controls().settingExposure(-1.2, readings: metered)
-    #expect(under.exposureMark == .asShot && abs(under.exposureOffsetEV - -1.2) < 1e-12)
+    #expect(Edit.groupName(changedFrom: Edit(), to: Edit(exposureEV: 1.5)) == "Exposure")
+    #expect(Edit.groupName(changedFrom: Edit(), to: Edit()) == "Settings")
+    var look = Controls()
+    look.grainSize = 0.5
+    #expect(Edit.groupName(changedFrom: Edit(), to: Edit(controls: look)) == "Grain")
+    #expect(Edit.groupName(changedFrom: Edit(), to: Edit(controls: look, exposureEV: 1.5)) == "Exposure")
+    look.film = "kodak_gold_200"
+    #expect(Edit.groupName(changedFrom: Edit(), to: Edit(controls: look, exposureEV: 1.5)) == "Film")
 }
 
 /// The exposure's range is −4…+8 stops, widened to whole stops past a reading outside it.
@@ -174,16 +222,19 @@ private func readings(centreWeighted ev: Double) -> MeteringReadings {
     #expect(Controls.exposureRange(readings: readings(centreWeighted: -5.2)) == -7...8)
 }
 
-/// A strip's frames set its control, the exposure's from the controls' mark; a strip whose control
-/// changes nothing the controls show has none.
-@Test func stripsFrameTheirControl() {
+/// A strip's frames set its control; a strip whose control
+/// changes nothing the controls show has none: the print's while the film shows, and the
+/// saturation's with the couplers off, or on a black-and-white film, which has one layer.
+@Test func stripsFrameTheirControl() throws {
+    let films = try Profile.stocks().map(Profile.load).map(\.info).filter { $0.stage == .filming }
     var controls = Controls()
-    #expect(Controls.Strip.allCases.allSatisfy { $0.applies(to: controls) })
+    #expect(Controls.Strip.allCases.allSatisfy { $0.applies(to: controls, films: films) })
+    #expect(Controls.Strip.allCases.filter { $0.applies(to: controls.choosing(film: "kodak_doublex", from: films), films: films) }
+            == [.exposure, .printExposure])
     controls.couplers = false
     controls.scanFilm = true
-    #expect(Controls.Strip.allCases.filter { $0.applies(to: controls) } == [.exposure])
-    let metered = readings(centreWeighted: 2)
-    #expect(abs(Controls().setting(.exposure, to: 3, readings: metered).exposureEV(readings: metered) - 3) < 1e-12)
-    #expect(Controls().setting(.couplerSaturation, to: 0.4, readings: metered).couplerSaturation == 0.4)
-    #expect(Controls().setting(.printExposure, to: 1.3, readings: metered).printExposure == 1.3)
+    #expect(Controls.Strip.allCases.filter { $0.applies(to: controls, films: films) } == [.exposure])
+    #expect(Edit().setting(.exposure, to: 3) == Edit(exposureEV: 3))
+    #expect(Edit().setting(.couplerSaturation, to: 0.4).controls.couplerSaturation == 0.4)
+    #expect(Edit().setting(.printExposure, to: 1.3).controls.printExposure == 1.3)
 }

@@ -86,8 +86,8 @@ extension PhotoOpeningTests {
     /// Opening renders the decoded photo straight onto the GPU: its renders, full, preview, reduced
     /// and thumbnail, are exactly the parity-tested chain on the photo decoded to an `RGBImage` and on
     /// that scaled down as the preview was made before (Core Image's Lanczos from the CPU copy), to the
-    /// preview's size, a reduced render's and a thumbnail's. A Display P3 8-bit PNG and 16-bit TIFF
-    /// larger than the preview, and the synthetic DNG.
+    /// preview's size, a reduced render's and a thumbnail's, each at the exposure the chain meters
+    /// it at. A Display P3 8-bit PNG and 16-bit TIFF larger than the preview, and the synthetic DNG.
     @Test(arguments: ["png", "tif", "dng"])
     func openRendersTheDecodedPhoto(format: String) async throws {
         let url: URL
@@ -131,8 +131,10 @@ extension PhotoOpeningTests {
         let (gpu, tables, database) = (try GPU(), try Tables.load(), try Tables.loadNeutralPrintFilters())
         for (mode, image) in [(RenderMode.full, decoded), (.preview, scaled(to: 1600)), (.reduced(longSide: 1000), scaled(to: 1000)),
                               (.thumbnail, scaled(to: 256))] {
-            let rendered = try await engine.render(controls: controls, mode: mode)
             let parameters = Engine.parameters(for: controls, film: film, print: paper, database: database, mode: mode)
+            let exposureEV = autoExposureEV(of: image, colourSpace: tables.colourSpaces[parameters.io.inputColorSpace]!,
+                                            cctfDecoding: parameters.io.inputCctfDecoding)
+            let rendered = try await engine.render(controls: controls, exposureEV: exposureEV, mode: mode)
             let simulation = try Simulation(parameters: parameters, film: film, print: paper, gpu: gpu, tables: tables)
             let chain = gpu.download(try gpu.run { simulation.encode(image, on: $0) })
             #expect(rendered.width == image.width && rendered.height == image.height, "\(mode)")
@@ -294,11 +296,11 @@ func controlsDigestLikePython(caseName: String) throws {
     }
 }
 
-/// The pickers' lists: Spektrafilm's `FilmStocks` and `PrintPapers`, and every film's target
-/// print among the papers.
+/// The pickers' lists: Spektrafilm's `FilmStocks` and `PrintPapers` with its black-and-white
+/// stocks, and every film's target print among the papers.
 @Test func stockLists() throws {
     let engine = try Engine()
-    #expect(engine.films.count == 20 && engine.papers.count == 8)
+    #expect(engine.films.count == 22 && engine.papers.count == 9)
     let papers = Set(engine.papers.map(\.stock))
     #expect(engine.films.compactMap(\.targetPrint).allSatisfy(papers.contains))
 }
@@ -349,38 +351,44 @@ extension PhotoOpeningTests {
         let image = try SpektraEngineTests.golden("photo-kodak_portra_400-kodak_portra_endura", "rgb_in").image
         let (engine, fresh) = (try Engine(), try Engine())
         _ = try await engine.open(image.ciImage)
-        var controls = Controls()
-        let changes: [(String, (inout Controls) -> Void)] = [
-            ("defaults", { _ in }), ("Y filter", { $0.yFilterShift = 12 }), ("print exposure", { $0.printExposure = 1.3 }),
-            ("paper", { $0.paper = "fujifilm_crystal_archive_typeii" }), ("negative", { $0.scanFilm = true }),
-            ("print", { $0.scanFilm = false }), ("exposure", { $0.exposureOffsetEV = 1.25 }),
-            ("as shot", { $0.exposureMark = .asShot }), ("faces", { $0.exposureMark = .faces }), ("grain off", { $0.grain = false }),
-            ("halation off", { $0.halation = false }), ("burn", { $0.burn = true }),
-            ("film", { $0.film = "kodak_gold_200" }),
+        var edit = Edit()
+        let changes: [(String, (inout Edit) -> Void)] = [
+            ("defaults", { _ in }), ("Y filter", { $0.controls.yFilterShift = 12 }),
+            ("print exposure", { $0.controls.printExposure = 1.3 }),
+            ("paper", { $0.controls.paper = "fujifilm_crystal_archive_typeii" }), ("negative", { $0.controls.scanFilm = true }),
+            ("print", { $0.controls.scanFilm = false }), ("exposure", { $0.exposureEV = 1.25 }),
+            ("under", { $0.exposureEV = -0.6 }), ("grain off", { $0.controls.grain = false }),
+            ("halation off", { $0.controls.halation = false }), ("burn", { $0.controls.burn = true }),
+            ("film", { $0.controls.film = "kodak_gold_200" }),
         ]
         for (name, change) in changes {
-            change(&controls)
+            change(&edit)
             for mode in [RenderMode.preview, .reduced(longSide: 300), .full, .export] {
                 _ = try await fresh.open(image.ciImage)
-                let expected = try await fresh.render(controls: controls, mode: mode).pixels.map(\.bitPattern)
-                let cached = try await engine.render(controls: controls, mode: mode).pixels.map(\.bitPattern)
+                let expected = try await fresh.render(controls: edit.controls, exposureEV: edit.exposureEV, mode: mode)
+                    .pixels.map(\.bitPattern)
+                let cached = try await engine.render(controls: edit.controls, exposureEV: edit.exposureEV, mode: mode)
+                    .pixels.map(\.bitPattern)
                 #expect(cached == expected, "\(name), \(mode)")
             }
         }
     }
 
     /// The engine's render, in steps from the photo kept on the GPU, is exactly the parity-tested
-    /// chain from the image, grain and auto-exposure (the Centre-weighted mark) included.
+    /// chain from the image, grain and auto-exposure included: at the exposure Spektrafilm meters
+    /// the image at.
     @Test func engineRenderIsTheChain() async throws {
         let image = try SpektraEngineTests.golden("photo-kodak_portra_400-kodak_portra_endura", "rgb_in").image
         let controls = Controls()
-        let engine = try Engine()
-        _ = try await engine.open(image.ciImage)
-        let rendered = try await engine.render(controls: controls, mode: .full)
-
         let (film, paper) = (try Profile.load(controls.film), try Profile.load(controls.paper))
         let parameters = Engine.parameters(for: controls, film: film, print: paper,
                                            database: try Tables.loadNeutralPrintFilters(), mode: .full)
+        let exposureEV = autoExposureEV(of: image, colourSpace: try Tables.load().colourSpaces[parameters.io.inputColorSpace]!,
+                                        cctfDecoding: parameters.io.inputCctfDecoding)
+        let engine = try Engine()
+        _ = try await engine.open(image.ciImage)
+        let rendered = try await engine.render(controls: controls, exposureEV: exposureEV, mode: .full)
+
         let gpu = try GPU()
         let simulation = try Simulation(parameters: parameters, film: film, print: paper, gpu: gpu, tables: try Tables.load())
         let chain = gpu.download(try gpu.run { simulation.encode(image, on: $0) })
@@ -424,10 +432,8 @@ func exportWritesProfileAndMetadata(type: UTType) throws {
     }
     pixels.replaceSubrange(0..<3, with: [.nan, .nan, .nan])
     let exported = directory.appending(component: "out").appendingPathExtension(for: type)
-    var controls = Controls()
-    controls.exposureOffsetEV = 0.3
     let record = EditRecord(software: "SpektraMac 1.2", summary: "Kodak Portra 400 printed on Kodak Portra Endura · +0.3 EV",
-                            keywords: ["Kodak Portra 400", "SpektraMac"], controls: controls)
+                            keywords: ["Kodak Portra 400", "SpektraMac"], controls: Controls(), exposureEV: 0.3)
     let gpu = try GPU()
     try gpu.image(of: gpu.upload(rgb: pixels, width: width, height: height), bits: type == .jpeg ? 8 : 16,
                   colorSpace: Engine.exportColorSpace)
@@ -456,7 +462,7 @@ func exportWritesProfileAndMetadata(type: UTType) throws {
         CGImageMetadataCopyStringValueWithPath(xmp, nil, "\(EditRecord.prefix):\(name)" as CFString) as String?
     }
     #expect(setting("film") == "kodak_portra_400")
-    #expect(setting("exposureOffsetEV") == "0.3")
+    #expect(setting("exposureEV") == "0.3")
     #expect(setting("grain") == "true")
     // A diffusion filter's settings by its name and theirs.
     #expect(setting("cameraDiffusionStrength") == "0.5")
@@ -579,13 +585,11 @@ extension PhotoOpeningTests {
     controls.cameraDiffusion.spatialScale = 1e20
     controls.enlargerDiffusion.spatialScale = 1e20
     controls.grainSize = 0
-    controls.exposureOffsetEV = -1000
     let clamped = controls.clampedToRanges()
     #expect(clamped.printContrast == Controls.range(\.printContrast).lowerBound)
     #expect(clamped.cameraDiffusion.spatialScale == Controls.range(\.cameraDiffusion.spatialScale).upperBound)
     #expect(clamped.enlargerDiffusion.spatialScale == Controls.range(\.enlargerDiffusion.spatialScale).upperBound)
     #expect(clamped.grainSize == Controls.range(\.grainSize).lowerBound)
-    #expect(clamped.exposureOffsetEV == Controls.range(\.exposureOffsetEV).lowerBound)
 }
 
 extension PhotoOpeningTests {
@@ -613,8 +617,6 @@ extension PhotoOpeningTests {
     controls.film = "kodak_vision3_500t"
     controls.paper = "kodak_2383"
     controls.scanFilm = true
-    controls.exposureMark = .people
-    controls.exposureOffsetEV = -0.75
     controls.printExposure = 1.24
     controls.yFilterShift = -7
     controls.mFilterShift = 12
@@ -649,21 +651,19 @@ extension PhotoOpeningTests {
 }
 
 extension PhotoOpeningTests {
-    /// A LUT entry is what a render of a photo of that one sRGB colour gives, exposed the same (the
-    /// As shot mark plus the offset), when nothing that depends on other pixels is on: patches of
+    /// A LUT entry is what a render of a photo of that one sRGB colour gives, exposed the same, when nothing that depends on other pixels is on: patches of
     /// lattice colours, black, white, grey and some in between, through the chain an export renders,
     /// in sRGB as the LUT is (the app's own renders are Display P3). Within a quarter of an 8-bit
     /// level (measured: 3.7e-4): the photo's render still runs its blurs, through half-float
     /// intermediates. Its `.cube` is the comments, the title, the size and the entries, red fastest.
     @Test func lutEntriesAreUniformRenders() async throws {
         let size = 5
+        let exposureEV = 0.7
         var controls = Controls()
-        controls.exposureMark = .asShot
-        controls.exposureOffsetEV = 0.7
         controls.grain = false
         controls.glare = false
         let engine = try Engine()
-        let lut = try await engine.lut(controls: controls, exposureEV: controls.exposureOffsetEV, size: size)
+        let lut = try await engine.lut(controls: controls, exposureEV: exposureEV, size: size)
         #expect(lut.values.count == size * size * size * 3)
 
         let colours: [SIMD3<Int>] = [[0, 0, 0], [4, 4, 4], [2, 2, 2], [4, 0, 0], [0, 4, 0], [0, 0, 4], [1, 3, 2], [3, 1, 4]]
@@ -692,7 +692,7 @@ extension PhotoOpeningTests {
         let input = gpu.upload(rgb: rgb(fromRGBA: working, width: width, height: patch), width: width, height: patch)
         let rendered = gpu.download(try gpu.run { encoder in
             let logExposure = simulation.encodeExpose(
-                simulation.encodePreprocess(input, autoExposureEV: controls.exposureOffsetEV, on: encoder), on: encoder)
+                simulation.encodePreprocess(input, autoExposureEV: exposureEV, on: encoder), on: encoder)
             return simulation.encodePrintAndScan(simulation.encodeDevelop(logExposure, on: encoder),
                                                  burnMask: simulation.encodeBurnMask(logExposure, on: encoder), on: encoder)
         })
@@ -720,7 +720,6 @@ extension PhotoOpeningTests {
     @Test func toneGraphIsTheRenderOfAGrey() async throws {
         let e: Float = 1
         var controls = Controls()
-        controls.exposureOffsetEV = Double(e)
         controls.halation = false
         controls.grain = false
         controls.glare = false
@@ -729,9 +728,10 @@ extension PhotoOpeningTests {
         let photo = CIImage(bitmapData: rgba.withUnsafeBytes { Data($0) }, bytesPerRow: width * 16,
                             size: CGSize(width: width, height: height), format: .RGBAf, colorSpace: Engine.exportColorSpace)
         let engine = try Engine()
-        _ = try await engine.open(photo)
-        let rendered = try await engine.render(controls: controls, mode: .export)
-        let graph = try await engine.toneGraph(controls: controls)
+        // `e` stops over the grey metered to mid-grey.
+        let exposureEV = try await engine.open(photo).metering.ev[MeteringMark.centreWeighted.rawValue]! + Double(e)
+        let rendered = try await engine.render(controls: controls, exposureEV: exposureEV, mode: .export)
+        let graph = try await engine.toneGraph(controls: controls, exposureEV: exposureEV)
         #expect(graph.curve.count == 256 && graph.histogram.count == 256)
 
         // `e` between two greys of the ramp.
@@ -750,14 +750,16 @@ extension PhotoOpeningTests {
         for channel in 0..<3 {
             let bin = Int((film[channel] - ToneGraph.stops.lowerBound) / 16 * 256)
             let full = graph.histogram.firstIndex { $0[channel] > 0 }
-            #expect(graph.histogram.map { $0[channel] }.reduce(0, +) == 1)
+            // Summed outside `#expect`: inside, it took the type checker 0.3 s (#292).
+            let total = graph.histogram.map { $0[channel] }.reduce(0, +)
+            #expect(total == 1)
             #expect(full.map { abs($0 - bin) <= 1 } == true, "channel \(channel): bin \(String(describing: full)), expected \(bin)")
         }
 
         controls.printExposure = 2
-        let brighter = try await engine.toneGraph(controls: controls)
+        let brighter = try await engine.toneGraph(controls: controls, exposureEV: exposureEV)
         controls.printContrast = 1.5
-        let steeper = try await engine.toneGraph(controls: controls)
+        let steeper = try await engine.toneGraph(controls: controls, exposureEV: exposureEV)
         for index in graph.curve.indices {
             let shift = brighter.curve[index].paper - graph.curve[index].paper
             #expect(abs(shift - log10(2)).max() < 1e-4)
@@ -798,7 +800,6 @@ extension PhotoOpeningTests {
     @Test func burnedToneCurveIsABurnedRender() async throws {
         let e: Float = 1
         var controls = Controls()
-        controls.exposureOffsetEV = Double(e)
         controls.halation = false
         controls.grain = false
         controls.glare = false
@@ -810,10 +811,11 @@ extension PhotoOpeningTests {
         let photo = CIImage(bitmapData: rgba.withUnsafeBytes { Data($0) }, bytesPerRow: width * 16,
                             size: CGSize(width: width, height: height), format: .RGBAf, colorSpace: Engine.exportColorSpace)
         let engine = try Engine()
-        _ = try await engine.open(photo)
-        let rendered = try await engine.render(controls: controls, mode: .export)
+        // `e` stops over the grey metered to mid-grey.
+        let exposureEV = try await engine.open(photo).metering.ev[MeteringMark.centreWeighted.rawValue]! + Double(e)
+        let rendered = try await engine.render(controls: controls, exposureEV: exposureEV, mode: .export)
         // The graph leaves the burn out (`applyPerPixelMode`), as a LUT does.
-        let graph = try await engine.toneGraph(controls: controls)
+        let graph = try await engine.toneGraph(controls: controls, exposureEV: exposureEV)
         let position = (e - ToneGraph.stops.lowerBound) / (ToneGraph.stops.upperBound - ToneGraph.stops.lowerBound)
             * Float(graph.curve.count - 1)
         let (below, fraction) = (Int(position), position - position.rounded(.down))
@@ -845,31 +847,94 @@ extension PhotoOpeningTests {
         return RGBImage(width: width, height: height, pixels: Array(repeatElement(row, count: height).joined())).ciImage
     }
 
-    /// Every film on its paper (slides scanned), and Portra 400 on every paper.
+    /// Every film on its paper (slides scanned), Portra 400 on every paper, and Double-X, which
+    /// has one layer, on a colour paper.
     @Test func everyStockRendersFinite() async throws {
         let engine = try Engine()
         _ = try await engine.open(Self.ramp())
-        let films = engine.films.map { film in
-            var controls = Controls()
-            controls.film = film.stock
-            controls.paper = film.targetPrint ?? controls.paper
-            controls.scanFilm = film.type == .positive
-            return controls
-        }
+        let films = engine.films.map { Controls().choosing(film: $0.stock, from: engine.films) }
         let papers = engine.papers.map { paper in
             var controls = Controls()
             controls.paper = paper.stock
             return controls
         }
-        #expect(films.count == 20 && papers.count == 8)
-        for controls in films + papers {
+        #expect(films.count == 22 && papers.count == 9)
+        var doubleXOnColour = Controls()
+        doubleXOnColour.film = "kodak_doublex"
+        for controls in films + papers + [doubleXOnColour] {
             let pixels = try await engine.render(controls: controls, mode: .full).pixels
             #expect(pixels.allSatisfy { $0.isFinite }, "\(controls.film) on \(controls.scanFilm ? "the scanner" : controls.paper)")
         }
     }
 
-    /// Each control in ``Controls/ranges`` at each end, then every one at its lower end at once and
-    /// at its upper end, with both diffusion filters and the burn on: finite, and not black.
+    /// A black-and-white film's grain is grey, printed on the black-and-white print film or viewed
+    /// itself, with the halation and glare on too: the grain of the two channels its one layer is
+    /// copied into (``Profile``) never reaches the image.
+    @Test func blackAndWhiteGrainIsGrey() async throws {
+        let engine = try Engine()
+        // Metered as Spektrafilm meters it, as the numbers below were measured.
+        let metered = try await engine.open(Self.ramp()).metering.ev[MeteringMark.centreWeighted.rawValue]!
+        var negative = Controls().choosing(film: "kodak_doublex", from: engine.films)
+        negative.scanFilm = true
+        for controls in [Controls().choosing(film: "kodak_doublex", from: engine.films), negative,
+                         Controls().choosing(film: "kodak_trix", from: engine.films)] {
+            var smooth = controls
+            smooth.grain = false
+            let pixels = try await engine.render(controls: controls, exposureEV: metered, mode: .export).pixels
+            let withoutGrain = try await engine.render(controls: smooth, exposureEV: metered, mode: .export).pixels
+            let grain = zip(pixels, withoutGrain).map { abs($0 - $1) }.max()!
+            let apart = stride(from: 0, to: pixels.count, by: 3).map { pixel in
+                pixels[pixel..<pixel + 3].max()! - pixels[pixel..<pixel + 3].min()!
+            }.max()!
+            // The grain moves a pixel by 0.0016 to 0.0034 here, and its channels are apart by 3e-6
+            // at most, 1.0e-4 on Double-X's negative, whose base isn't quite colourless: 3× that.
+            let name = "\(controls.film) \(controls.scanFilm ? "viewed" : "printed")"
+            #expect(grain > 1e-3, "\(name): no grain to check, \(grain)")
+            #expect(apart < 3e-4, "\(name): channels \(apart) apart")
+        }
+    }
+
+    /// Double-X on the black-and-white print film, at each time either was measured developed
+    /// for: finite, each a different image, and the standard time's the one no time gives. A
+    /// colour film on a colour paper renders the same whatever the times.
+    @Test func everyDevelopmentTimeRenders() async throws {
+        let engine = try Engine()
+        _ = try await engine.open(Self.ramp())
+        #expect(engine.developmentTimes(of: "kodak_doublex", asking: nil)?.measured == [4, 5, 6.5, 9, 12])
+        #expect(engine.developmentTimes(of: "kodak_doublex", asking: 8)?.developed == 9)
+        #expect(engine.developmentTimes(of: "kodak_2302", asking: nil)?.developed == 5)
+        #expect(engine.developmentTimes(of: "kodak_trix", asking: nil) == nil)
+        #expect(engine.developmentTimes(of: "kodak_portra_400", asking: 9) == nil)
+
+        func render(_ controls: Controls) async throws -> [UInt32] {
+            let pixels = try await engine.render(controls: controls, mode: .full).pixels
+            #expect(pixels.allSatisfy { $0.isFinite },
+                    "\(controls.film) on \(controls.paper), \(controls.filmDevelopmentTime ?? .nan) and \(controls.paperDevelopmentTime ?? .nan) minutes")
+            return pixels.map(\.bitPattern)
+        }
+        let doubleX = Controls().choosing(film: "kodak_doublex", from: engine.films)
+        let standard = try await render(doubleX)
+        for (control, stock) in [(\Controls.filmDevelopmentTime, doubleX.film), (\.paperDevelopmentTime, doubleX.paper)] {
+            let times = try #require(engine.developmentTimes(of: stock, asking: nil))
+            var renders: [[UInt32]] = []
+            for minutes in times.measured {
+                var controls = doubleX
+                controls[keyPath: control] = minutes
+                renders.append(try await render(controls))
+                #expect((renders.last == standard) == (minutes == times.developed), "\(stock) for \(minutes) minutes")
+            }
+            #expect(Set(renders).count == renders.count, "\(stock)")
+        }
+        var colour = Controls()
+        let asItIs = try await render(colour)
+        (colour.filmDevelopmentTime, colour.paperDevelopmentTime) = (9, 7)
+        let developed = try await render(colour)
+        #expect(developed == asItIs)
+    }
+
+    /// Each control in ``Controls/ranges`` at each end and the exposure 12 stops under and over, then
+    /// every one at its lower end at once and at its upper end, with both diffusion filters and the
+    /// burn on: finite, and not black.
     @Test func controlsAtTheirEndsRender() async throws {
         let engine = try Engine()
         _ = try await engine.open(Self.ramp())
@@ -877,25 +942,29 @@ extension PhotoOpeningTests {
         base.cameraDiffusion.active = true
         base.enlargerDiffusion.active = true
         base.burn = true
-        var settings: [(name: String, controls: Controls, black: Bool)] = []
+        // As far as the exposure went while it was a control with a range: well past the strip's.
+        let exposures = -12.0...12.0
+        var settings: [(name: String, controls: Controls, exposureEV: Double, black: Bool)] = []
         for (control, range) in Controls.ranges {
             for end in [range.lowerBound, range.upperBound] {
                 var controls = base
                 controls[keyPath: control] = end
-                // 12 stops under, the ramp's brightest pixel gives the film 4 × 2⁻¹² of white's
-                // exposure: the print of a negative that thin is rightly black.
-                settings.append(("\(control) at \(end)", controls, control == \Controls.exposureOffsetEV && end < 0))
+                settings.append(("\(control) at \(end)", controls, 0, false))
             }
         }
+        // 12 stops under, the ramp's brightest pixel gives the film 4 × 2⁻¹² of white's exposure: the
+        // print of a negative that thin is rightly black.
+        settings.append(("the exposure at \(exposures.lowerBound)", base, exposures.lowerBound, true))
+        settings.append(("the exposure at \(exposures.upperBound)", base, exposures.upperBound, false))
         for (name, end) in [("lower", \ClosedRange<Double>.lowerBound), ("upper", \ClosedRange<Double>.upperBound)] {
             var controls = base
             for (control, range) in Controls.ranges {
                 controls[keyPath: control] = range[keyPath: end]
             }
-            settings.append(("every control at its \(name) end", controls, false))
+            settings.append(("every control at its \(name) end", controls, exposures[keyPath: end], false))
         }
-        for (name, controls, black) in settings {
-            let pixels = try await engine.render(controls: controls, mode: .full).pixels
+        for (name, controls, exposureEV, black) in settings {
+            let pixels = try await engine.render(controls: controls, exposureEV: exposureEV, mode: .full).pixels
             #expect(pixels.allSatisfy { $0.isFinite }, "\(name)")
             #expect(black || pixels.contains { $0 > 0.01 }, "\(name) renders black")
         }

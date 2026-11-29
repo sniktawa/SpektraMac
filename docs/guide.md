@@ -8,6 +8,7 @@ glow come from how those materials behave rather than from a filter.
 
 - [Getting started](#getting-started)
 - [The window](#the-window)
+- [Cropping and straightening](#cropping-and-straightening)
 - [Camera](#camera)
 - [Film](#film)
 - [Print](#print)
@@ -55,7 +56,7 @@ Or **View › Print** (⌘1) and **View › Film** (⌘2).
   be shown as film, because the papers are made for negatives, so with a slide film chosen the switch is greyed out
   on Film.
 
-**The settings** are on the right. Show or hide them with the **Adjust** button or **View › Hide Inspector** (⌃⌘I).
+**The settings** are on the right. Show or hide them with **View › Hide Inspector** (⌃⌘I).
 They're in three tabs that follow the light: **Camera**, **Film** and **Print** (**View › Camera Settings** ⌥⌘1,
 **Film Settings** ⌥⌘2, **Print Settings** ⌥⌘3).
 
@@ -76,56 +77,113 @@ look through films before choosing one. Closing the menu without choosing puts t
 
 **VoiceOver and Increase Contrast.** VoiceOver reads each group's name and whether it's open, and each slider's and
 strip's value with its unit. It describes the photo and the tone graph, each as one item. On the Exposure strip,
-VoiceOver's actions (VO-Command-Space) go to each metering mark. With **Increase Contrast** (System Settings ›
+VoiceOver's actions (VO-Command-Space) go to each metering mark, as a click on its dot does. With **Increase Contrast** (System Settings ›
 Accessibility › Display), the sliders' fill and value line are stronger.
 
 **Undo.** **Edit › Undo** (⌘Z) takes back the last change to the settings, and **Edit › Redo** (⇧⌘Z) makes it again. A
 whole drag of a slider, strip or the tone graph is one step, as is a choice from a menu, a group's ↩, an opened preset
-and Restore Factory Defaults (which also brings the film's saved defaults back). The settings carry over from photo to
-photo, and so does what you can undo.
+and Restore Factory Defaults (which also brings the film's saved defaults back). The settings but the exposure carry
+over from photo to photo; what you can undo doesn't: opening a photo starts afresh, so Undo only takes back changes to
+the photo that's open.
 
 **Speed.** While you drag a slider, the photo shows a quick preview without grain or blurs (about 20 ms on an M1
 Pro). When you let go, the finished look renders at the size of the window. Renders already made come back at once,
 for example when a slider returns to an earlier value.
 
-**Status and Log.** The window's subtitle says what SpektraMac is doing, and the photo's size when it's idle. The
-**Log** button (⌥⌘L) opens a window listing what was opened, rendered and saved, with timings, and any errors: the last
-1,000 entries. The Console app keeps them all (search for SpektraMac). Above the list, a graph shows how hard
+**Status and Log.** The window's subtitle says what SpektraMac is doing, and the photo's size when it's idle.
+**Window › Log** (⌥⌘L) opens a window listing what was opened, rendered and saved, with timings, and any errors: the
+last 1,000 entries. The Console app keeps them all (search for SpektraMac). Above the list, a graph shows how hard
 SpektraMac works the Mac each second over the last minute, while the window is open: **CPU**, its processor time
 as a share of all the cores, and **GPU**, the time its film simulation takes on the graphics processor. (The GPU
 line leaves out the last step of drawing a render to the screen or a file, and macOS gives no figure for one app's
 whole GPU use.) When something you asked for fails (opening a
 photo, saving, exporting a LUT, a preset), an alert says what and why.
 
+## Cropping and straightening
+
+The toolbar's **Crop** button, or **Image › Crop** (⌘K, or C), starts crop mode. All of the original shows, fitted to
+the window, with a frame around the part to keep and the rest dimmed. The window's subtitle reads "Cropping", and the
+settings are greyed out meanwhile.
+
+![Crop mode: an upright 4:5 frame on the photo, the rest dimmed, with a straightening tape at each side](images/cropping.webp)
+
+**The frame.** Its size in pixels shows at its top left.
+
+- **Resize:** drag a corner or an edge.
+- **Move:** drag inside it.
+- **Move Frame | Move Photo** (under the photo): what a drag inside the frame moves. With **Move Photo** the photo
+  moves under the frame, which stays where it is, and scrolling or pinching zooms the photo under it.
+
+**Shape** (under the photo). The frame keeps the shape you choose as you resize it, upright if it's upright.
+
+- **As Shot** is the photo's own shape, and **3:2**, **4:5** and **1:1** are those.
+- **Custom** is any shape. To give it a ratio, type one over it, such as 16:10 (the colon types itself), and press
+  Return. Empty it and press Return to free the frame again.
+
+Until you move or resize the frame, a shape takes the most of the photo it can. After that, it takes the most of
+your frame, as it does from the start on a photo that's already cropped. Crop mode starts with the shape you last
+kept.
+
+**Turning.** The button beside Crop, or **Image › Rotate Left** (⌘L) and **Rotate Right** (⌘R), turns the photo a
+quarter. The Image menu turns it outside crop mode too.
+
+**Straightening.** The tapes at the photo's sides turn it up to 45° either way, in tenths of a degree. The frame
+keeps its shape, and shrinks where it would reach past the photo's edge. It grows back as the photo turns back,
+until you move or resize it. A fine grid shows while the photo turns.
+
+- **Drag** a tape up or down, or scroll over it.
+- **Double-click** a tape for 0°.
+- **Type** an angle: click the yellow angle, type, and press Return.
+- **The dot** beside a tape marks the angle that levels the horizon Apple's Vision finds in the photo. Click it to
+  straighten the photo there. As a drag passes it, the trackpad clicks. A photo with no horizon has no dot.
+
+**Finishing.**
+
+- **Done** (the Crop button, once something has changed) keeps the crop.
+- **Reset** shows all of the photo again, unturned.
+- **Cancel** (Esc) leaves the photo as it was.
+
+A crop you keep or reset is one step to undo. The photo is saved, shared and copied as cropped. The crop is the
+photo's own: the next photo opens whole, and a preset or a film's defaults holds none.
+
+**VoiceOver.** In crop mode VoiceOver finds each edge of the frame as a slider, in pixels from its side of the photo;
+the left tape as a **Straighten** slider, a degree a step, with an action for the horizon; and the angle and Custom's
+ratio as fields.
+
 ## Camera
 
 ### Exposure
 
-How much light reaches the film, in stops (EV). The strip shows the photo from 4 stops under to 8 stops over the
-exposure as shot.
+How much light reaches the film, in stops (EV) over the exposure as shot. Every photo opens at 0, as shot, and
+choosing a film, opening a preset or Restore Factory Defaults leaves the exposure as it is. The strip shows the photo from 4 stops under to 8
+stops over.
 
-The dots under the strip are **metering marks**: the exposure each way of metering gives this photo. Drag onto a dot
-and it snaps there; its name shows under it, and the trackpad clicks. While you drag the strip, the area the
-nearest mark meters is tinted pink. Apple's Vision finds the faces, people and objects when the photo opens.
+The dots under the strip are **metering marks**: the exposure each way of metering gives this photo. Point at a dot
+and a bubble opens under it with the mark's symbol, its name and what it meters, and the area it meters is tinted
+pink. Click the dot to put the exposure there. A dot is in the accent colour while the exposure is on it.
+Apple's Vision finds the faces, people and objects when the photo opens.
+
+Marks that read the same, or so nearly that their dots would almost touch, share one dot, at the middle of their
+readings (their mean). Its bubble lists each of them. When As shot is one of them, the dot is on As shot instead, so a
+photo opens with the exposure on its dot.
+
+Dragging the strip doesn't stop at the dots. As a drag passes a dot, the trackpad clicks, once for a dot marks share.
 
 ![The Exposure strip held at the Objects mark: the rocket and its tower are tinted pink](images/metering.webp)
 
 | Mark | Meters |
 |---|---|
 | As shot | The exposure the camera chose. |
-| Centre-weighted | The whole frame, the centre counting most, as Spektrafilm and a film camera do. The default. |
+| Centre-weighted | The whole frame, the centre counting most, as Spektrafilm and a film camera do. |
 | Objects | What stands out in the frame. |
 | People | The people in the frame, so a bright sky or background can't darken them. |
 | Faces | The faces in the frame. |
 
-SpektraMac remembers the mark and how far you are from it, not the exposure itself. Set +0.3 EV from Faces, and the
-next photo opens 0.3 stops over its own faces' reading. If a photo has no faces (or no people, or nothing that stands
-out), the mark falls back, from Faces to People, People to Objects and Objects to Centre-weighted, and the line
-under the strip says so.
+A mark the photo has no reading for, such as Faces in a photo without faces, has no dot.
 
 **Options:**
 
-- **Exposure** sets the same value with a slider, as an offset from the mark.
+- **Exposure** sets the same value with a slider.
 - **Highlight boost** (0–10 EV, off at 0) raises the brightest highlights before they reach the film, rebuilding
   light the camera clipped, so bright lights glow more.
 
@@ -152,10 +210,21 @@ The film stock (see [Films and papers](#films-and-papers)). Choosing a film also
 
 - **Paper:** switches to the paper the film is made for, if it has one.
 - **Show:** switches to **Film** for a slide, and to **Print** for a negative.
+- **Development:** goes back to the film's standard time (see below).
 - **Saved defaults:** if you've saved defaults for the film (see
   [Presets and film defaults](#presets-and-film-defaults)), every setting becomes those defaults.
 
 Otherwise the settings stay as they are.
+
+### Development
+
+Under Kodak Double-X, how long the film is developed for: 4, 5, 6.5 (the standard), 9 or 12 minutes, the times its
+curves were measured at. Longer gives a more contrasty negative, as in a darkroom. Colour films, and Tri-X Reversal,
+are developed one way, and have no such setting.
+
+The row shows the time. Click it to show a segmented picker with a segment for each time, a dot under the standard
+one, and click it again to hide the picker. The Film and Print tabs each keep their picker shown or hidden while the
+window is open, so comparing the two times doesn't mean opening both again.
 
 <table>
   <tr>
@@ -167,9 +236,9 @@ Otherwise the settings stay as they are.
 
 ### Halation
 
-A red glow around bright lights. Light passes through the film, bounces off its base and comes back into the
-emulsion. How much depends on the film's antihalation layer, which absorbs most of it: strong in films such as
-Portra, weaker in films such as Gold 200. On by default.
+A red glow around bright lights (a grey one on black-and-white film). Light passes through the film, bounces off its
+base and comes back into the emulsion. How much depends on the film's antihalation layer, which absorbs most of it:
+strong in films such as Portra, weaker in films such as Gold 200. On by default.
 
 - **Strength:** the glow, as a multiple of the film's own.
 - **Options:**
@@ -188,6 +257,8 @@ nearby in the same one. This gives film its colour separation and the crisp edge
   - **Edge contrast** (0–1.5): how strongly each layer holds back its own development nearby. More gives crisper
     edges in fine detail. The overall contrast stays the film's.
 
+A black-and-white film has one layer, so it has no Saturation, only **Edge contrast**.
+
 ### Grain
 
 Grain from the film's silver halide particles. On by default.
@@ -203,7 +274,14 @@ The Print tab applies when the toolbar shows **Print**. With **Film** showing, i
 ### Paper
 
 The paper the negative is printed on, or a print film for motion picture negatives (see
-[Films and papers](#films-and-papers)).
+[Films and papers](#films-and-papers)). Any film prints on any of them: a black-and-white negative on a colour
+paper takes a tint from the enlarger's filters, and a colour negative on the black-and-white print film prints grey.
+
+### Development
+
+Under Kodak Print Film 2302, the black-and-white print film, how long it's developed for, set as the film's is:
+2, 3.5, 5 (the standard), 7 or 9 minutes. Longer gives a more contrasty print. Choosing another paper goes back to
+the standard time.
 
 ### Contrast
 
@@ -211,7 +289,8 @@ The **tone graph** shows how the photo's tones print.
 
 - **Histogram:** across the bottom, how much of the photo is at each tone, from 6 stops under mid-grey to 6 over.
 - **Curve:** how bright each tone prints, from the film through the paper.
-- **Curve menu:** shows the neutral curve, or each colour's with the other two faint.
+- **Curve menu:** shows the neutral curve, or each colour's with the other two faint. The black-and-white print
+  film has one curve, and no menu.
 
 ![The tone graph](images/tone-graph.webp)
 
@@ -233,7 +312,8 @@ Drag on the graph to change the print:
   More is darker, as on paper.
 - **Options:**
   - **Y filter shift** and **M filter shift** (−100 to 100 CC): the enlarger's yellow and magenta filters, in Kodak
-    colour-correction units, away from the neutral filtration for this film and paper.
+    colour-correction units, away from the neutral filtration for this film and paper. Not shown for a
+    black-and-white film on the black-and-white print film, which has no colour to balance.
   - **Preflash** (0–0.05): a flash of plain light on the paper before the print, so light tones such as a bright sky
     gain some tone. It darkens the whole print, so lower the print exposure to bring the mid-tones back.
 
@@ -307,7 +387,7 @@ The **Preset** menu keeps settings for later.
 - **Make Default for** *film* keeps the current settings for that film. Choosing the film again applies them, and
   the groups' ↩ buttons return to them. SpektraMac also starts with them if the film is the one it starts with
   (Kodak Portra 400).
-- **Restore Factory Defaults** forgets them and sets everything back to SpektraMac's defaults.
+- **Restore Factory Defaults** forgets them and sets everything but the exposure back to SpektraMac's defaults.
 
 ## Exporting a LUT
 
@@ -340,6 +420,9 @@ The exposure is the Exposure slider's offset.
 | Show or hide the settings | ⌃⌘I |
 | Zoom in, out, to fit | ⌘+, ⌘−, ⌘0 |
 | Show the original | M |
+| Crop, and keep the crop | ⌘K, or C |
+| Leave crop mode with the photo as it was | Esc |
+| Rotate left, right | ⌘L, ⌘R |
 | Log | ⌥⌘L |
 | Open Preset | ⇧⌘O |
 | Save Preset | ⇧⌘S |
@@ -368,9 +451,13 @@ The menus group the films and papers by kind.
 **Motion picture negatives** (printed on Kodak Vision 2383): Kodak Vision3 50D, 200T, 250D and 500T, and Kodak
 Verita 200D. D films are balanced for daylight, and T films for tungsten light.
 
+**Black & White:** Kodak Double-X 5222, a motion picture negative, printed on Kodak Print Film 2302; and Kodak Tri-X
+Reversal 7266, a slide, viewed directly. Each has one layer of silver in place of a colour film's three of dye.
+
 **Papers:** Fujifilm Crystal Archive Type II, Kodak Ektacolor Edge, Kodak Professional Endura Premier, Portra Endura,
 Supra Endura and Ultra Endura.
 
-**Print films** (for motion picture negatives): Kodak Vision 2383 and Kodak Vision Premier 2393.
+**Print films** (for motion picture negatives): Kodak Vision 2383 and Kodak Vision Premier 2393, and for
+black-and-white ones Kodak Print Film 2302.
 
 The film and paper data are by Andrea Volpato, from Spektrafilm, under CC BY-SA 4.0.

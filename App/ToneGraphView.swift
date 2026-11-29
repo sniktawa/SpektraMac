@@ -22,26 +22,30 @@ struct ToneGraphView: View {
     /// The tones the graph shows: the print is black or white past them.
     static let tones: ClosedRange<Float> = -6...6
 
+    /// The curve the graph shows: the menu's choice, but for a black-and-white paper, whose three
+    /// curves are one, so the neutral shows and there's no menu.
+    private var shownChannel: ToneGraph.Channel { model.isBlackAndWhitePaper ? .neutral : channel }
+
     var body: some View {
         if let toneGraph = model.toneGraph {
-            ToneChart(bins: histogram(toneGraph.graph), channel: channel) { proxy in
-                ToneCurveLayer(proxy: proxy, channel: channel)
+            ToneChart(bins: histogram(toneGraph.graph), channel: shownChannel) { proxy in
+                ToneCurveLayer(proxy: proxy, channel: shownChannel)
             }
             .equatable()
             .opacity(isEnabled ? 1 : 0.5)
             .accessibilityElement(children: .ignore)
+            // A role, which the accessibility audit wants: one item, read as a picture of the curve.
+            .accessibilityAddTraits(.isImage)
             .accessibilityLabel("Tone curve")
             .accessibilityValue(description(of: toneGraph))
             .overlay(alignment: .topLeading) {
-                // Where the curve is darkest, so it's clear of the menu.
-                Picker("Curve", selection: $channel) {
-                    ForEach(ToneGraph.Channel.allCases, id: \.self) { Text($0.name) }
+                if !model.isBlackAndWhitePaper {
+                    // Where the curve is darkest, so it's clear of the menu.
+                    CurveMenu(channel: $channel)
+                        .fixedSize()
+                        .controlSize(.small)
+                        .padding(4)
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .fixedSize()
-                .controlSize(.small)
-                .padding(4)
             }
             .frame(height: 130)
             .help("Drag the middle point sideways to set the print exposure, the side points up or down for the shadow and highlight contrast, or the curve elsewhere for the contrast. With the burn on, the shading is what it takes and the dashed line where those tones print: drag its line sideways for the threshold, or up or down for the strength.")
@@ -55,9 +59,9 @@ struct ToneGraphView: View {
     /// the burn starts while it's on.
     private func description(of toneGraph: (graph: ToneGraph, controls: Controls)) -> String {
         let controls = model.controls
-        let curve = ToneGraph.Curve(toneGraph.graph, channel: channel).predicted(for: controls, from: toneGraph.controls)
+        let curve = ToneGraph.Curve(toneGraph.graph, channel: shownChannel).predicted(for: controls, from: toneGraph.controls)
         let handles = curve.handles(sideDistance: ToneCurveLayer.sideDistance)
-        var text = "\(channel.name) curve."
+        var text = "\(shownChannel.name) curve."
         if handles.count == 3 {
             let bright = handles.map { Double($0.print).formatted(.percent.precision(.fractionLength(0))) }
             let side = ToneCurveLayer.sideDistance.formatted()
@@ -77,7 +81,7 @@ struct ToneGraphView: View {
         let stops = ToneGraph.stops
         let width = (stops.upperBound - stops.lowerBound) / Float(graph.histogram.count)
         let tones = graph.histogram.indices.map { stops.lowerBound + (Float($0) + 0.5) * width }
-        let shares = graph.histogram.map { share in channel.index.map { share[$0] } ?? share.sum() / 3 }
+        let shares = graph.histogram.map { share in shownChannel.index.map { share[$0] } ?? share.sum() / 3 }
         let inside = tones.indices.filter { Self.tones.contains(tones[$0]) }
         guard let first = inside.first, let last = inside.last else { return [] }
         var shown = inside.map { shares[$0] }
@@ -153,8 +157,7 @@ private struct ToneCurveLayer: View {
     @Environment(\.isEnabled) private var isEnabled
     let proxy: ChartProxy
     let channel: ToneGraph.Channel
-    /// While the pointer is pressed in the graph, and what it's moving, if anything.
-    @State private var isPressed = false
+    /// What the pointer, pressed in the graph, is moving, if anything.
     @State private var drag: ToneDrag?
     @State private var hovered: ToneHandle?
 
@@ -222,28 +225,22 @@ private struct ToneCurveLayer: View {
                     }
                 }
                 .contentShape(.rect)
-                .gesture(DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        if !isPressed {
-                            isPressed = true
-                            drag = beginDrag(at: value.startLocation, handles: handles, curve: shown, burnLine: burnLine,
-                                             plot: plot)
-                            if let drag {
-                                model.isAdjusting = true
-                                // As with a Burn slider held, the canvas shows what burns.
-                                if drag.handle == .burn {
-                                    model.isAdjustingBurn = true
-                                }
-                            }
-                        }
-                        guard var drag, let moved = movement(from: value.startLocation, to: value.location, plot: plot) else {
-                            return
-                        }
-                        drag.moved = moved
-                        self.drag = drag
-                        move(drag)
+                .heldDrag(DragGesture(minimumDistance: 0)) { value in
+                    let begun = beginDrag(at: value.startLocation, handles: handles, curve: shown, burnLine: burnLine,
+                                          plot: plot)
+                    drag = begun
+                    // As with a Burn slider held, the canvas shows what burns.
+                    return begun.map { $0.handle == .burn ? .burn : .plain }
+                } moved: { value in
+                    guard var drag, let moved = movement(from: value.startLocation, to: value.location, plot: plot) else {
+                        return
                     }
-                    .onEnded { _ in endDrag() })
+                    drag.moved = moved
+                    self.drag = drag
+                    move(drag)
+                } ended: { _ in
+                    drag = nil
+                }
                 .onContinuousHover { phase in
                     switch phase {
                     case .active(let location) where isEnabled:
@@ -268,23 +265,6 @@ private struct ToneCurveLayer: View {
                 move(drag)
             }
         }
-        // A drag cut off as the graph goes (its window closed, say) never ends otherwise.
-        .onDisappear {
-            if isPressed {
-                endDrag()
-            }
-        }
-    }
-
-    private func endDrag() {
-        if let drag {
-            model.isAdjusting = false
-            if drag.handle == .burn {
-                model.isAdjustingBurn = false
-            }
-        }
-        isPressed = false
-        drag = nil
     }
 
     /// `position` (tone, brightness) in the view, if the chart has scales.
@@ -394,6 +374,43 @@ private struct ToneCurveLayer: View {
         // Setting the controls renders, even to what they are.
         if model.controls[keyPath: control] != value {
             model.controls[keyPath: control] = value
+        }
+    }
+}
+
+/// The menu over the graph that picks its curve, named "Curve". AppKit's pop-up button, as the
+/// Film and Paper menus are AppKit's: SwiftUI's menu-style `Picker`, and its `Menu`, give
+/// assistive apps no press action (macOS 27), so VoiceOver couldn't open it and the accessibility
+/// audit failed it (#314).
+private struct CurveMenu: NSViewRepresentable {
+    @Binding var channel: ToneGraph.Channel
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: false)
+        button.addItems(withTitles: ToneGraph.Channel.allCases.map(\.name))
+        button.setAccessibilityLabel("Curve")
+        button.target = context.coordinator
+        button.action = #selector(Coordinator.choose(_:))
+        return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        context.coordinator.channel = $channel
+        button.selectItem(at: ToneGraph.Channel.allCases.firstIndex(of: channel) ?? 0)
+        button.isEnabled = context.environment.isEnabled
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(channel: $channel) }
+
+    final class Coordinator: NSObject {
+        var channel: Binding<ToneGraph.Channel>
+
+        init(channel: Binding<ToneGraph.Channel>) {
+            self.channel = channel
+        }
+
+        @objc func choose(_ button: NSPopUpButton) {
+            channel.wrappedValue = ToneGraph.Channel.allCases[button.indexOfSelectedItem]
         }
     }
 }

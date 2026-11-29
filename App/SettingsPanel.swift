@@ -6,13 +6,19 @@ import SwiftUI
 /// The steps of the process the settings are in, one at a time, chosen in the toolbar over the
 /// panel: the camera's exposure, the film, and the print made from it; and the saved presets.
 enum SettingsCategory: String, CaseIterable {
-    case camera = "Camera", film = "Film", print = "Print", crop = "Crop", presets = "Presets"
+    case camera = "Camera", film = "Film", print = "Print", presets = "Presets"
 }
 
 /// The settings of one step of the process, laid out as Photos' Adjust panel: a group per effect.
 struct SettingsPanel: View {
     @Environment(PhotoModel.self) private var model
     let category: SettingsCategory
+    /// Whether the Film and Print tabs' Development rows show their pickers, kept here as a tab's
+    /// row goes when the other tab shows: each is as it was left while the window is open (#366).
+    /// Read here and handed down as a value: as a binding alone, a click after a switch of tabs
+    /// changed it without redrawing the row.
+    @State private var showsFilmTimes = false
+    @State private var showsPrintTimes = false
 
     var body: some View {
         @Bindable var model = model
@@ -34,6 +40,7 @@ struct SettingsPanel: View {
                 case .film:
                     ChoiceRow(title: "Film", sections: stockSections(model.films), selection: $model.film,
                               controls: $model.controls, choosing: model.controls(choosing:))
+                    DevelopmentRow(stock: model.controls.film, minutes: \.filmDevelopmentTime, showsTimes: showsFilmTimes) { showsFilmTimes.toggle() }
                     AdjustmentGroup("Halation", systemImage: "sun.haze", adjustment: .halation,
                                     isOn: $model.controls.halation) {
                         ValueSlider("Strength", value: $model.controls.halationAmount, in: Controls.range(\.halationAmount), step: 0.05, neutral: 1,
@@ -50,20 +57,30 @@ struct SettingsPanel: View {
                                     format: .number.precision(.fractionLength(2)))
                             .help("How far light spreads inside the emulsion, over the film's own.")
                     }
-                    AdjustmentGroup("Couplers", systemImage: "drop.halffull", adjustment: .couplers,
-                                    isOn: $model.controls.couplers) {
-                        ThumbnailStrip("Saturation", value: $model.controls.couplerSaturation,
-                                       in: model.range(of: .couplerSaturation), step: 0.05,
-                                       format: .number.precision(.fractionLength(2)), frames: model.strips[.couplerSaturation])
-                            .help("How strongly each colour layer holds back the others as it develops: more gives purer colours.")
-                    } options: {
-                        ValueSlider("Saturation", value: $model.controls.couplerSaturation,
-                                    in: model.range(of: .couplerSaturation), step: 0.05, neutral: 1,
-                                    format: .number.precision(.fractionLength(2)))
-                            .help("How strongly each colour layer holds back the others as it develops: more gives purer colours.")
-                        ValueSlider("Edge contrast", value: $model.controls.couplerEdgeContrast, in: Controls.range(\.couplerEdgeContrast), step: 0.05, neutral: 1,
-                                    format: .number.precision(.fractionLength(2)))
-                            .help("How strongly each layer holds back its own development nearby: more gives crisper edges in fine detail. The overall contrast stays the film's.")
+                    let edgeContrast = ValueSlider("Edge contrast", value: $model.controls.couplerEdgeContrast,
+                                                   in: Controls.range(\.couplerEdgeContrast), step: 0.05, neutral: 1,
+                                                   format: .number.precision(.fractionLength(2)))
+                        .help("How strongly each layer holds back its own development nearby: more gives crisper edges in fine detail. The overall contrast stays the film's.")
+                    if model.isBlackAndWhiteFilm {
+                        // One layer: no others to hold back, so no saturation to set.
+                        AdjustmentGroup("Couplers", systemImage: "drop.halffull", adjustment: .couplers,
+                                        isOn: $model.controls.couplers) {
+                            edgeContrast
+                        }
+                    } else {
+                        AdjustmentGroup("Couplers", systemImage: "drop.halffull", adjustment: .couplers,
+                                        isOn: $model.controls.couplers) {
+                            ThumbnailStrip("Saturation", value: $model.controls.couplerSaturation,
+                                           in: model.range(of: .couplerSaturation), step: 0.05,
+                                           format: .number.precision(.fractionLength(2)), frames: model.strips[.couplerSaturation])
+                                .help("How strongly each colour layer holds back the others as it develops: more gives purer colours.")
+                        } options: {
+                            ValueSlider("Saturation", value: $model.controls.couplerSaturation,
+                                        in: model.range(of: .couplerSaturation), step: 0.05, neutral: 1,
+                                        format: .number.precision(.fractionLength(2)))
+                                .help("How strongly each colour layer holds back the others as it develops: more gives purer colours.")
+                            edgeContrast
+                        }
                     }
                     AdjustmentGroup("Grain", systemImage: "aqi.medium", adjustment: .grain, isOn: $model.controls.grain) {
                         ValueSlider("Size", value: $model.controls.grainSize, in: Controls.range(\.grainSize), step: 0.05,
@@ -74,9 +91,8 @@ struct SettingsPanel: View {
                                     format: .number.precision(.fractionLength(2)), unit: "px")
                             .help("The blur over the grain, in pixels of the render.")
                     }
-                case .presets, .crop:
-                    // Shown in place of this panel (``PresetsPanel``, ``CropPanel``).
-                    EmptyView()
+                case .presets:
+                    PresetsPanel()
                 case .print:
                     if model.controls.scanFilm {
                         Text(model.isSlideFilm
@@ -85,12 +101,11 @@ struct SettingsPanel: View {
                             .foregroundStyle(.secondary)
                     }
                     Group {
-                        ChoiceRow(title: "Paper", sections: stockSections(model.papers), selection: $model.controls.paper,
-                                  controls: $model.controls) { paper in
-                            var controls = model.controls
-                            controls.paper = paper
-                            return controls
-                        }
+                        ChoiceRow(title: "Paper", sections: stockSections(model.papers),
+                                  selection: Binding(get: { model.controls.paper },
+                                                     set: { model.controls = model.controls.choosing(paper: $0) }),
+                                  controls: $model.controls) { model.controls.choosing(paper: $0) }
+                        DevelopmentRow(stock: model.controls.paper, minutes: \.paperDevelopmentTime, showsTimes: showsPrintTimes) { showsPrintTimes.toggle() }
                         AdjustmentGroup("Contrast", systemImage: "circle.lefthalf.filled", adjustment: .contrast) {
                             ToneGraphView()
                         } options: {
@@ -113,12 +128,17 @@ struct SettingsPanel: View {
                         } options: {
                             ValueSlider("Print exposure", value: $model.controls.printExposure, in: model.range(of: .printExposure),
                                         step: 0.02, neutral: 1, format: .number.precision(.fractionLength(2)))
-                            ValueSlider("Y filter shift", value: $model.controls.yFilterShift, in: Controls.range(\.yFilterShift), step: 1, neutral: 0,
-                                        format: .number.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false)),
-                                        unit: "CC")
-                            ValueSlider("M filter shift", value: $model.controls.mFilterShift, in: Controls.range(\.mFilterShift), step: 1, neutral: 0,
-                                        format: .number.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false)),
-                                        unit: "CC")
+                            // The filters balance the print's colour. A black-and-white film on a
+                            // black-and-white paper has none: there they'd only change how much
+                            // light the paper gets, as the print exposure does.
+                            if !(model.isBlackAndWhiteFilm && model.isBlackAndWhitePaper) {
+                                ValueSlider("Y filter shift", value: $model.controls.yFilterShift, in: Controls.range(\.yFilterShift), step: 1, neutral: 0,
+                                            format: .number.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false)),
+                                            unit: "CC")
+                                ValueSlider("M filter shift", value: $model.controls.mFilterShift, in: Controls.range(\.mFilterShift), step: 1, neutral: 0,
+                                            format: .number.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false)),
+                                            unit: "CC")
+                            }
                             ValueSlider("Preflash", value: $model.controls.preflash, in: Controls.range(\.preflash), step: 0.001,
                                         format: .number.precision(.fractionLength(3)))
                                 .help("A flash of plain light on the paper before the print, so light tones such as a bright sky gain some tone. It darkens the whole print: lower the print exposure to bring the mid-tones back.")
@@ -152,14 +172,10 @@ struct SettingsPanel: View {
                         }
                         AdjustmentGroup("Burn", systemImage: "sun.horizon", adjustment: .burn, isOn: $model.controls.burn) {
                             ValueSlider("Strength", value: $model.controls.burnStops, in: Controls.range(\.burnStops), step: 0.1,
-                                        format: .number.precision(.fractionLength(1)), unit: "EV") {
-                                model.isAdjustingBurn = $0
-                            }
-                            .help("Extra enlarger exposure where the photo is bright, as a darkroom printer burns in a sky: a pale sky darkens and gets its colour back, and the rest of the print stays as it is.")
+                                        format: .number.precision(.fractionLength(1)), unit: "EV", hold: .burn)
+                            .help("Extra enlarger exposure where the photo is bright, as a darkroom printer burns in a sky: a pale sky darkens and gets its \(model.isBlackAndWhiteFilm ? "tone" : "colour") back, and the rest of the print stays as it is.")
                             ValueSlider("Threshold", value: $model.controls.burnThreshold, in: Controls.range(\.burnThreshold),
-                                        step: 0.1, format: ExposureStrip.stops, unit: "EV") {
-                                model.isAdjustingBurn = $0
-                            }
+                                        step: 0.1, format: ExposureStrip.stops, unit: "EV", hold: .burn)
                             .help("How bright a part of the photo must be to burn, in stops over mid-grey. About +2.5 is where a screen's white sits; lower takes in more. Holding a Burn slider shows what burns, white on black.")
                         }
                         DiffusionGroup(title: "Enlarger diffusion", adjustment: .enlargerDiffusion,
@@ -200,6 +216,7 @@ struct SettingsPanel: View {
             .padding(.leading, 15)
             .padding(.trailing, 20)
         }
+        .accessibilityIdentifier("settingsPanel")
     }
 }
 
@@ -248,47 +265,46 @@ private struct AdjustmentGroup<Main: View, Options: View>: View {
                         .accessibilityLabel("\(title) options")
                         .accessibilityValue(showsOptions ? "Expanded" : "Collapsed")
                     }
-                    .disclosureGroupStyle(PhotosDisclosureStyle(contentIndent: 0))
+                    .disclosureGroupStyle(PhotosDisclosureStyle(contentIndent: 0) {})
                 }
             }
             .padding(.top, 6)
             .disabled(isOn?.wrappedValue == false)
         } label: {
-            HStack(spacing: 8) {
-                Button {
-                    withAnimation(.snappy) { isExpanded.toggle() }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: systemImage)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 14, height: 14)
-                        Text(title)
-                            .font(.system(size: 14))
-                        Spacer()
-                    }
-                    .contentShape(.rect)
+            Button {
+                withAnimation(.snappy) { isExpanded.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: systemImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 14, height: 14)
+                    Text(title)
+                        .font(.system(size: 14))
+                    Spacer()
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel(title)
-                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-                // Borderless draws it grey and greys it further when disabled; a foreground style
-                // over it, inherited or set, would hold it at one shade.
-                Button("Reset \(title)", systemImage: "arrow.uturn.backward") { model.reset(adjustment) }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .font(.callout)
-                    .disabled(model.isAtDefaults(adjustment))
-                    .help("Back to the film's defaults")
-                if let isOn {
-                    Toggle(title, isOn: isOn)
-                        .toggleStyle(CircleToggleStyle())
-                        .help(isOn.wrappedValue ? "Turn off" : "Turn on")
-                }
+                .contentShape(.rect)
             }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel(title)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
         }
-        .disclosureGroupStyle(PhotosDisclosureStyle(contentIndent: 14))
+        .disclosureGroupStyle(PhotosDisclosureStyle(contentIndent: 14) {
+            // Borderless draws it grey and greys it further when disabled; a foreground style
+            // over it, inherited or set, would hold it at one shade.
+            Button("Reset \(title)", systemImage: "arrow.uturn.backward") { model.reset(adjustment) }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .font(.callout)
+                .disabled(model.isAtDefaults(adjustment))
+                .help("Back to the film's defaults")
+            if let isOn {
+                Toggle(title, isOn: isOn)
+                    .toggleStyle(CircleToggleStyle())
+                    .help(isOn.wrappedValue ? "Turn off" : "Turn on")
+            }
+        })
     }
 }
 
@@ -303,9 +319,13 @@ extension AdjustmentGroup where Options == EmptyView {
 /// Photos' disclosure: a small grey chevron before the label that turns as it opens, and the
 /// content under it, indented by `contentIndent`. The label is a button that opens it too, named
 /// with the disclosure and whether it's open, so VoiceOver and the keyboard have that and the
-/// chevron is for the pointer alone. A group (indented) closed has a line under it, from its symbol.
-private struct PhotosDisclosureStyle: DisclosureGroupStyle {
+/// chevron is for the pointer alone. `accessories` follow the label in its row, apart from it:
+/// macOS gives everything in a disclosure group's label the disclosure triangle's role, so a
+/// button there would read as one (#316). A group (indented) closed has a line under it, from its
+/// symbol.
+private struct PhotosDisclosureStyle<Accessories: View>: DisclosureGroupStyle {
     let contentIndent: CGFloat
+    @ViewBuilder let accessories: Accessories
 
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -320,7 +340,10 @@ private struct PhotosDisclosureStyle: DisclosureGroupStyle {
                         withAnimation(.snappy) { configuration.isExpanded.toggle() }
                     }
                     .accessibilityHidden(true)
-                configuration.label
+                HStack(spacing: 8) {
+                    configuration.label
+                    accessories
+                }
             }
             .frame(minHeight: 22)
             if configuration.isExpanded {
@@ -334,7 +357,9 @@ private struct PhotosDisclosureStyle: DisclosureGroupStyle {
     }
 }
 
-/// Photos' on/off circle for an adjustment: a ring when it's off, a check when it's on.
+/// Photos' on/off circle for an adjustment: a ring when it's off, a check when it's on. A switch
+/// stands in for it with VoiceOver, its label hidden, so the label names the switch instead of
+/// being an element of its own, never drawn.
 private struct CircleToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         Button {
@@ -348,13 +373,16 @@ private struct CircleToggleStyle: ToggleStyle {
         .buttonStyle(.borderless)
         .accessibilityRepresentation {
             Toggle(isOn: configuration.$isOn) { configuration.label }
+                .toggleStyle(.switch)
+                .labelsHidden()
         }
     }
 }
 
 /// The Film or Paper row, or a diffusion filter's: its choices in a pop-up menu (``ChoiceMenu``).
 /// A row of its own, as `LabeledContent` gives its content at most about half the row, cutting
-/// short names.
+/// short names. The menu carries the title for assistive apps, as a slider or switch does here,
+/// so the title beside it isn't an element of its own, read twice.
 private struct ChoiceRow<Value: Hashable>: View {
     let title: String
     let sections: [ChoiceMenu<Value>.Section]
@@ -367,6 +395,7 @@ private struct ChoiceRow<Value: Hashable>: View {
         HStack {
             Text(title)
                 .fixedSize()
+                .accessibilityHidden(true)
             Spacer(minLength: 8)
             ChoiceMenu(sections: sections, selection: $selection, controls: $controls, choosing: choosing)
                 .layoutPriority(1)
@@ -375,14 +404,116 @@ private struct ChoiceRow<Value: Hashable>: View {
     }
 }
 
-/// Stocks under headings, from their profiles: slides, still negatives or papers, then cine stocks.
+/// The Development row under a black-and-white film or print film with a choice of development
+/// times: those its curves were measured at, in minutes. It's the time, as that's seldom changed;
+/// a click on it shows a segmented picker of the times under it, a segment for each with a dot
+/// under the standard one, and another hides it (#352, #365); the panel keeps which, for its tab
+/// (#366). Choosing the standard one sets none, as the controls are before a choice. Under any
+/// other stock, nothing.
+///
+/// The picker's segments are all as wide, so the dot is under its segment in a row of as many
+/// columns, as wide as the picker.
+private struct DevelopmentRow: View {
+    @Environment(PhotoModel.self) private var model
+    let stock: String
+    let minutes: WritableKeyPath<Controls, Double?>
+    let showsTimes: Bool
+    /// Shows the picker, or hides it.
+    let toggleTimes: () -> Void
+    @State private var showsHelp = false
+
+    private static let help = "How long it's developed for, from the times its curves were measured at. Longer gives more contrast."
+
+    var body: some View {
+        if let times = model.developmentTimes(of: stock, asking: model.controls[keyPath: minutes]) {
+            let format = { (minutes: Double) in
+                Measurement(value: minutes, unit: UnitDuration.minutes).formatted(.measurement(width: .abbreviated, usage: .asProvided))
+            }
+            let name = times.developed == times.standard ? "\(format(times.developed)) (standard)" : format(times.developed)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    HStack(spacing: 4) {
+                        Text("Development")
+                            // The time's button says it.
+                            .accessibilityHidden(true)
+                        // The row's help on a button of its own: a help tag on hover and a popover
+                        // on a click.
+                        Button {
+                            showsHelp.toggle()
+                        } label: {
+                            Image(systemName: "info.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("About development")
+                        .help(Self.help)
+                        .popover(isPresented: $showsHelp) {
+                            Text(Self.help)
+                                .frame(width: 220, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding()
+                        }
+                    }
+                    Button {
+                        withAnimation(.snappy) { toggleTimes() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Spacer(minLength: 8)
+                            Text(name)
+                                .monospacedDigit()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .rotationEffect(.degrees(showsTimes ? 90 : 0))
+                        }
+                        .foregroundStyle(.secondary)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Development")
+                    // With the standard time, which the dot under its segment marks.
+                    .accessibilityValue(times.developed == times.standard ? name : "\(name), standard \(format(times.standard))")
+                }
+                if showsTimes {
+                    Picker("Development", selection: Binding(get: { times.developed },
+                                                             set: { model.controls[keyPath: minutes] = $0 == times.standard ? nil : $0 })) {
+                        ForEach(times.measured, id: \.self) { time in
+                            Text(time.formatted()).tag(time)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .padding(.bottom, 8)
+                    .overlay(alignment: .bottom) {
+                        HStack(spacing: 0) {
+                            ForEach(times.measured, id: \.self) { time in
+                                Circle()
+                                    .fill(.secondary)
+                                    .frame(width: 4, height: 4)
+                                    .opacity(time == times.standard ? 1 : 0)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .padding(.bottom, 1)
+                        // The time's button says it.
+                        .accessibilityHidden(true)
+                    }
+                    // Under the time, at the right.
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+        }
+    }
+}
+
+/// Stocks under headings, from their profiles: slides, still negatives or papers, cine stocks,
+/// then the black-and-white ones, whatever else they are.
 private func stockSections(_ stocks: [ProfileInfo]) -> [ChoiceMenu<String>.Section] {
     let groups = Dictionary(grouping: stocks) { stock -> String in
+        if stock.channelModel == .blackAndWhite { return "Black & White" }
         if stock.type == .positive { return "Slide" }
         if stock.use == .cine { return "Cine" }
         return stock.stage == .filming ? "Negative" : "Still"
     }
-    return ["Slide", "Negative", "Still", "Cine"].compactMap { heading in
+    return ["Slide", "Negative", "Still", "Cine", "Black & White"].compactMap { heading in
         groups[heading].map { ChoiceMenu.Section(heading: heading, choices: $0.map { ($0.name, $0.stock) }) }
     }
 }
@@ -529,82 +660,92 @@ private struct ChoiceMenu<Value: Hashable>: NSViewRepresentable {
     }
 }
 
-/// The exposure, in stops over the photo as shot. Its dots are where each way of metering puts
-/// it for this photo (``MeteringMark``); a mark's name shows only while the exposure is on it, so
-/// marks a fraction of a stop apart don't crowd, and the trackpad clicks as it lands on one.
+/// The exposure, in stops over the photo as shot, where each photo opens. Its dots are where each
+/// way of metering puts it for this photo (``MeteringMark``): a click on one puts the exposure
+/// there. A dot is in the accent colour while the exposure is on it. With the pointer on a dot, a
+/// bubble says what its mark meters, and the canvas tints the region it meters. As a drag passes a
+/// dot, the trackpad clicks. Marks whose dots would be less than a dot apart share one, at the mean
+/// of their readings, whose bubble has each; at As shot's, if it's one of them, so a photo opens on
+/// its dot (#364).
 struct ExposureStrip: View {
     @Environment(PhotoModel.self) private var model
+    /// The strip's width, for how near two readings put their dots.
+    @State private var width: CGFloat = 0
 
     var body: some View {
         @Bindable var model = model
         let readings = model.photo.map { photo in
             MeteringMark.allCases.compactMap { mark in photo.metering.ev[mark.rawValue].map { (mark: mark, ev: $0) } }
         } ?? []
-        // One dot for marks that meter the same.
-        let marks = Dictionary(grouping: readings) { $0.ev }
-            .map { ev, readings in (name: readings.map(\.mark.name).formatted(.list(type: .and)), value: ev) }
-            .sorted { $0.value < $1.value }
-        let here = model.marksAtExposure
+        let exposure = model.exposureEV
         let range = model.exposureRange
-        VStack(alignment: .leading, spacing: 6) {
-            ThumbnailStrip("Exposure", value: $model.exposureEV, in: range, step: 0.1, format: Self.stops, unit: "EV",
-                           frames: model.strips[.exposure], marks: marks) {
-                model.isAdjustingExposure = $0
+        // Two dots' width, in stops: readings nearer than that would draw dots less than a dot apart,
+        // which read as one, and a click between them could be for either. Before the strip is
+        // measured, only the same reading.
+        let nearby = width > 0 ? 2 * ThumbnailStrip.dotSize / width * (range.upperBound - range.lowerBound) : 0
+        let dots = Self.dots(of: readings, within: nearby)
+        let marks = dots.map { dot in
+            // On it within half of a drag's step: a drag stops nearest it there.
+            ThumbnailStrip.Mark(items: dot.marks.map { (systemImage: $0.systemImage, name: $0.name, about: $0.about) },
+                                value: dot.value, isOn: abs(exposure - dot.value) < 0.05) {
+                model.exposureEV = dot.value
             }
-            .sensoryFeedback(.alignment, trigger: here) { _, new in model.isAdjustingExposure && !new.isEmpty }
-            MarkName(name: here.map(\.name).formatted(.list(type: .and)),
-                     fraction: (model.exposureEV - range.lowerBound) / (range.upperBound - range.lowerBound))
-            Text(description(here: here))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        }
+        // The dot under the pointer.
+        let hoveredDot = Binding<Double?> {
+            dots.first { !Set($0.marks).isDisjoint(with: model.hoveredMarks) }?.value
+        } set: { value in
+            model.hoveredMarks = dots.first { $0.value == value }?.marks ?? []
+        }
+        ThumbnailStrip("Exposure", value: $model.exposureEV, in: range, step: 0.1, format: Self.stops,
+                       unit: "EV", frames: model.strips[.exposure], marks: marks, hoveredMark: hoveredDot, hold: .exposure)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        // A click as a drag passes a dot, one for a dot marks share: a fast drag jumps over the
+        // step nearest it between two of the pointer's moves, so a click on landing there would miss it.
+        .sensoryFeedback(.alignment, trigger: exposure) { old, new in
+            model.isAdjustingExposure && dots.contains { (old < $0.value && $0.value <= new) || (new <= $0.value && $0.value < old) }
         }
         .disabled(model.photo == nil)
+        // The pointer may be on a dot as the tab changes: no longer.
+        .onDisappear { model.hoveredMarks = [] }
     }
 
     static let stops = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(1))
         .sign(strategy: .always(includingZero: false))
 
-    /// What the mark the exposure is on meters, or how far it is from the nearest one.
-    private func description(here: [MeteringMark]) -> String {
-        guard let photo = model.photo else {
-            return "\(model.controls.exposureMark.name): \(model.controls.exposureMark.about)."
+    /// The dots of `readings`: one for each run of readings no more than `nearby` stops from the
+    /// one before, with its marks in ``MeteringMark``'s order. A run's dot is at As shot's reading
+    /// if it has As shot, where a photo opens, and otherwise at their mean.
+    static func dots(of readings: [(mark: MeteringMark, ev: Double)], within nearby: Double)
+        -> [(marks: [MeteringMark], value: Double)] {
+        var runs: [[(mark: MeteringMark, ev: Double)]] = []
+        for reading in readings.sorted(by: { $0.ev < $1.ev }) {
+            if let last = runs.last?.last, reading.ev - last.ev <= nearby {
+                runs[runs.count - 1].append(reading)
+            } else {
+                runs.append([reading])
+            }
         }
-        let resolved = photo.metering.reading(resolving: model.controls.exposureMark).mark
-        var text = if let mark = here.first(where: { $0 == resolved }) ?? here.first {
-            "\(mark.name): \(mark.about)."
-        } else {
-            "\(model.controls.exposureOffsetEV.formatted(Self.stops)) EV from \(resolved.name)."
+        return runs.map { run in
+            let mean = run.map(\.ev).reduce(0, +) / Double(run.count)
+            return (marks: run.map(\.mark).sorted { $0.rawValue < $1.rawValue },
+                    value: run.first { $0.mark == .asShot }?.ev ?? mean)
         }
-        if resolved != model.controls.exposureMark {
-            text += " No \(model.controls.exposureMark.name.lowercased()) found in this photo, so it starts from \(resolved.name)."
-        }
-        return text
-    }
-}
-
-/// The name of the mark the exposure is on, under its dot on the strip, kept inside the row at
-/// the ends.
-private struct MarkName: View {
-    let name: String
-    /// Where the dot is along the strip, 0 at its minimum.
-    let fraction: Double
-    @State private var width: CGFloat = 0
-
-    var body: some View {
-        GeometryReader { geometry in
-            let x = fraction * geometry.size.width
-            Text(name)
-                .foregroundStyle(.tint)
-                .fixedSize()
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-                .position(x: min(max(x, width / 2), geometry.size.width - width / 2), y: geometry.size.height / 2)
-        }
-        .frame(height: 16)
     }
 }
 
 private extension MeteringMark {
+    /// Its symbol, in its dot's bubble.
+    var systemImage: String {
+        switch self {
+        case .asShot: "camera"
+        case .centreWeighted: "camera.metering.center.weighted"
+        case .objects: "viewfinder"
+        case .people: "person.2"
+        case .faces: "face.smiling"
+        }
+    }
+
     var name: String {
         switch self {
         case .asShot: "As shot"
@@ -619,9 +760,9 @@ private extension MeteringMark {
     var about: String {
         switch self {
         case .asShot: "the exposure the camera chose"
-        case .centreWeighted: "meters the whole frame, the centre counting most, as Spektrafilm and a film camera do"
+        case .centreWeighted: "meters the whole frame, the centre counting most"
         case .objects: "meters what stands out in the frame"
-        case .people: "meters the people in the frame, so a bright sky or background can't darken them"
+        case .people: "meters the people in the frame"
         case .faces: "meters the faces in the frame"
         }
     }
@@ -679,12 +820,14 @@ extension Parameters.DiffusionFilter.Family {
 
 /// A slider as Photos draws its adjustments: the name and value inside a bar that fills from
 /// `neutral` (the lower bound unless given) to the value; under the pointer, a ruler along its top
-/// and the value's line in the accent colour. Dragging anywhere on it moves the value
-/// from where it was, the bar's width for the whole range; with Full Keyboard Access the arrow
-/// keys step it. With Increase Contrast, the fill and the line are stronger. SwiftUI's `Slider`
-/// can't be restyled (there's no slider style to conform to), so the bar is drawn here, with the
-/// system slider standing in for VoiceOver, reading the value as the bar shows it.
-struct ValueSlider: View {
+/// (``SliderRuler``) and the value's line in the accent colour. Dragging anywhere on it moves the
+/// value from where it was, the bar's width for the whole range, from line to line, with a
+/// trackpad click at each: a stronger one at a long line. Clicking the value opens it for typing,
+/// to any step, between lines too. With Full Keyboard Access the arrow keys move it a line and
+/// Return opens it for typing. With Increase Contrast, the fill and the line are stronger.
+/// SwiftUI's `Slider` can't be restyled (there's no slider style to conform to), so the bar is
+/// drawn here, and accessibility finds an AppKit slider in its place (``SliderElement``).
+private struct ValueSlider: View {
     let title: String
     @Binding var value: Double
     let range: ClosedRange<Double>
@@ -692,18 +835,22 @@ struct ValueSlider: View {
     let neutral: Double?
     let format: FloatingPointFormatStyle<Double>
     let unit: String
-    let onEditingChanged: (Bool) -> Void
+    let hold: ControlHold
     @State private var width: CGFloat = 0
     /// The value when the drag began.
     @State private var dragStart: Double?
     @State private var isHovered = false
-    @Environment(PhotoModel.self) private var model
+    /// Where the value is written on the bar, in ``bar``'s space: a click there opens it for typing.
+    @State private var valueFrame: CGRect = .zero
+    @State private var isTyping = false
+    @State private var typedText = ""
+    @FocusState private var isFieldFocused: Bool
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.displayScale) private var displayScale
     @Environment(\.colorSchemeContrast) private var contrast
 
     init(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>, step: Double, neutral: Double? = nil,
-         format: FloatingPointFormatStyle<Double>, unit: String = "", onEditingChanged: @escaping (Bool) -> Void = { _ in }) {
+         format: FloatingPointFormatStyle<Double>, unit: String = "", hold: ControlHold = .plain) {
         self.title = title
         _value = value
         self.range = range
@@ -711,10 +858,17 @@ struct ValueSlider: View {
         self.neutral = neutral
         self.format = format
         self.unit = unit
-        self.onEditingChanged = onEditingChanged
+        self.hold = hold
     }
 
+    /// The bar's coordinate space, where the drag and ``valueFrame`` are measured.
+    nonisolated private static let bar = "bar"
+    /// How far a click can move and still be a click: less than half the space between two lines,
+    /// so it never moves the value, even one typed between lines.
+    private static let clickTolerance = SliderRuler.minimumSpacing / 2
+
     var body: some View {
+        let ruler = SliderRuler(range: range, step: step, neutral: neutral, width: width)
         // Sizes and shades measured from Photos' (macOS 26) screenshots. Shades the system has are its
         // own (the measured text is `.secondary` in dark mode); the rest as the primary style's opacity.
         HStack {
@@ -722,6 +876,8 @@ struct ValueSlider: View {
             Spacer(minLength: 8)
             Text(valueText)
                 .monospacedDigit()
+                .opacity(isTyping ? 0 : 1)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.bar)) } action: { valueFrame = $0 }
         }
         .font(.callout)
         .foregroundStyle(.secondary)
@@ -739,14 +895,15 @@ struct ValueSlider: View {
                     .frame(width: 3)
                     .offset(x: min(max(x - 1.5, 0), width - 3))
                 if isActive {
-                    // Photos' ruler, over the line: a hairline every 6 pt either side of the neutral
-                    // value, every fifth longer and every tenth brighter.
+                    // Photos' ruler, over the line, its lines on the values a drag stops on, each
+                    // centred under the value line as it stops there.
                     Canvas { context, size in
                         let hairline = 1 / displayScale
-                        for tick in -Int(origin / 6)...Int((size.width - origin) / 6) {
-                            let tickX = ((origin + CGFloat(tick) * 6) * displayScale).rounded() / displayScale
-                            context.fill(Path(CGRect(x: tickX, y: 0, width: hairline, height: tick % 5 == 0 ? 5 : 3)),
-                                         with: .style(tick % 10 == 0 ? AnyShapeStyle(.primary.opacity(0.7)) : AnyShapeStyle(.tertiary)))
+                        for line in ruler.lines {
+                            let lineX = ((range.fraction(of: line.value) * size.width - hairline / 2) * displayScale).rounded() / displayScale
+                            context.fill(Path(CGRect(x: min(max(lineX, 0), size.width - hairline), y: 0, width: hairline,
+                                                     height: line.rank == .short ? 3 : 5)),
+                                         with: .style(line.rank == .bright ? AnyShapeStyle(.primary.opacity(0.7)) : AnyShapeStyle(.tertiary)))
                         }
                     }
                 }
@@ -757,35 +914,79 @@ struct ValueSlider: View {
         .onHover { isHovered = $0 }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .contentShape(.rect)
-        .gesture(DragGesture(minimumDistance: 0)
-            .onChanged { drag in
-                if dragStart == nil {
-                    model.isAdjusting = true
-                    onEditingChanged(true)
-                }
-                let start = dragStart ?? value
-                dragStart = start
-                guard width > 0 else { return }
-                value = range.stepped(start + drag.translation.width / width * (range.upperBound - range.lowerBound), by: step)
+        .heldDrag(DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.bar))) { _ in
+            finishTyping()
+            dragStart = value
+            return hold
+        } moved: { drag in
+            // A click's tremble leaves the value as it is, even between two lines.
+            guard let start = dragStart, width > 0,
+                  value != start || abs(drag.translation.width) >= Self.clickTolerance else { return }
+            value = ruler.nearestLine(to: start + drag.translation.width / width * (range.upperBound - range.lowerBound))
+        } ended: { drag in
+            dragStart = nil
+            if let drag, abs(drag.translation.width) < Self.clickTolerance, valueFrame.contains(drag.startLocation) {
+                startTyping()
             }
-            .onEnded { _ in endDrag() })
-        // A drag cut off as the slider goes (its window closed, say) never ends otherwise.
-        .onDisappear {
-            if dragStart != nil {
-                endDrag()
+        }
+        .coordinateSpace(.named(Self.bar))
+        // A click at each line the drag reaches, the strongest of them when it passes several at once.
+        // A Mac's trackpad plays only these two: SwiftUI's other feedback, `impact(weight:intensity:)`
+        // with it, plays only on iOS and watchOS.
+        .sensoryFeedback(trigger: value) { old, new in
+            guard dragStart != nil else { return nil }
+            return switch ruler.strongestLine(from: old, to: new) {
+            case .short: .alignment
+            case .long, .bright: .levelChange
+            case nil: nil
             }
         }
         .focusable(interactions: .activate)
         .onMoveCommand { direction in
             switch direction {
-            case .left: value = range.stepped(value - step, by: step)
-            case .right: value = range.stepped(value + step, by: step)
+            case .left: moveOneLine(upward: false, on: ruler)
+            case .right: moveOneLine(upward: true, on: ruler)
             default: break
             }
         }
-        .accessibilityRepresentation {
-            Slider(value: $value, in: range, step: step) { Text(title) }
-                .accessibilityValue(valueText)
+        .onKeyPress(.return) {
+            startTyping()
+            return .handled
+        }
+        // Accessibility finds the AppKit slider behind it instead.
+        .accessibilityHidden(true)
+        .background {
+            SliderElement(title: title, value: value, range: range, valueText: valueText,
+                          set: { value = range.stepped($0, by: step) },
+                          move: { moveOneLine(upward: $0, on: ruler) })
+                .accessibilityAction(named: "Type Value", startTyping)
+        }
+        // Over the bar rather than in it: outside what accessibility hides, and out of the drag's way.
+        .overlay(alignment: .trailing) {
+            if isTyping {
+                HStack(spacing: 4) {
+                    TextField(title, text: $typedText)
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.trailing)
+                        .monospacedDigit()
+                        .frame(width: valueFrame.width + 16)
+                        .focused($isFieldFocused)
+                        .onAppear { isFieldFocused = true }
+                        .onSubmit(finishTyping)
+                        .onExitCommand { isTyping = false }
+                        .onChange(of: isFieldFocused) { _, isFocused in
+                            if !isFocused {
+                                finishTyping()
+                            }
+                        }
+                    if !unit.isEmpty {
+                        Text(unit)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .font(.callout)
+                .padding(.trailing, 8)
+            }
         }
     }
 
@@ -793,20 +994,219 @@ struct ValueSlider: View {
         unit.isEmpty ? value.formatted(format) : "\(value.formatted(format)) \(unit)"
     }
 
-    private func endDrag() {
-        dragStart = nil
-        model.isAdjusting = false
-        onEditingChanged(false)
+    private func moveOneLine(upward: Bool, on ruler: SliderRuler) {
+        if let line = ruler.line(after: value, upward: upward) {
+            value = line
+        }
+    }
+
+    private func startTyping() {
+        typedText = value.formatted(format)
+        isTyping = true
+    }
+
+    /// Sets the typed value, to its nearest step within the range (between lines too). Either "." or
+    /// "," is the decimal separator: no value here reaches a thousand, and the locale's parsing would
+    /// read the other one as a thousands separator, "1.25" as 125 where the decimals are ",". Text
+    /// that doesn't read as a number leaves the value as it was, with the beep a Mac's own number
+    /// fields give.
+    private func finishTyping() {
+        guard isTyping else { return }
+        isTyping = false
+        guard typedText != value.formatted(format) else { return }
+        let text = typedText.replacing(/[.,]/, with: format.locale.decimalSeparator ?? ".")
+        do {
+            value = range.stepped(try format.parseStrategy.parse(text), by: step)
+        } catch {
+            NSSound.beep()
+        }
+    }
+}
+
+/// What holding a control shows besides the previews of its changes: which hold it is, is the
+/// control's to say.
+enum ControlHold {
+    /// Nothing more.
+    case plain
+    /// What burns, on the canvas (``PhotoModel/isAdjustingBurn``).
+    case burn
+    /// The Exposure strip's marks: the trackpad clicks as the exposure passes a dot
+    /// (``PhotoModel/isAdjustingExposure``).
+    case exposure
+}
+
+extension View {
+    /// A drag that holds this control (``HeldDrag``). `began` runs as the press begins and says which
+    /// hold it is, or nil for a press that takes hold of nothing; `moved` at each of the pointer's
+    /// moves, the first included; `ended` as the drag ends, or with nil as it's cut off.
+    func heldDrag(_ gesture: DragGesture, began: @escaping (DragGesture.Value) -> ControlHold?,
+                  moved: @escaping (DragGesture.Value) -> Void, ended: @escaping (DragGesture.Value?) -> Void) -> some View {
+        modifier(HeldDrag(gesture: gesture, began: began, moved: moved, ended: ended))
+    }
+}
+
+/// A drag on a control, which the model hears is held for as long as it lasts: it renders only
+/// previews until the control is let go, and the drag's changes undo in one step
+/// (``PhotoModel/isAdjusting``). The one place a hold begins, ends, and ends if the control goes
+/// away mid-drag (#378). The model hears of the hold before the drag first moves the control, so
+/// the first change is part of it.
+private struct HeldDrag: ViewModifier {
+    let gesture: DragGesture
+    let began: (DragGesture.Value) -> ControlHold?
+    let moved: (DragGesture.Value) -> Void
+    let ended: (DragGesture.Value?) -> Void
+    @Environment(PhotoModel.self) private var model
+    /// While the pointer is pressed on the control, and the hold that began, if any.
+    @State private var isPressed = false
+    @State private var hold: ControlHold?
+
+    func body(content: Content) -> some View {
+        content
+            .gesture(gesture
+                .onChanged { drag in
+                    if !isPressed {
+                        isPressed = true
+                        let begun = began(drag)
+                        hold = begun
+                        tellModel(begun, isHeld: true)
+                    }
+                    moved(drag)
+                }
+                .onEnded { end($0) })
+            // A drag cut off as the control goes (its window closed, say) never ends otherwise.
+            .onDisappear {
+                if isPressed {
+                    end(nil)
+                }
+            }
+    }
+
+    private func end(_ drag: DragGesture.Value?) {
+        tellModel(hold, isHeld: false)
+        isPressed = false
+        hold = nil
+        ended(drag)
+    }
+
+    private func tellModel(_ hold: ControlHold?, isHeld: Bool) {
+        guard let hold else { return }
+        model.isAdjusting = isHeld
+        switch hold {
+        case .plain: break
+        case .burn: model.isAdjustingBurn = isHeld
+        case .exposure: model.isAdjustingExposure = isHeld
+        }
+    }
+}
+
+/// A ``ValueSlider``, a ``ThumbnailStrip`` or crop mode's straightening ruler as accessibility sees
+/// it: a slider, horizontal or upright, reading the value as the control shows it. VoiceOver's
+/// increment and decrement move it as the arrow keys do, a slider a line and a strip a step; an
+/// assistive app that sets the value, such as Voice Control, sets it to the nearest step, as typing
+/// or a drag does. An AppKit view, as SwiftUI can't give an element an orientation: its stand-in, a
+/// `Slider` in `accessibilityRepresentation`, has none, and assistive apps and XCUITest's
+/// `adjust(toNormalizedSliderPosition:)` need it to know which way the slider runs (#317, #339).
+struct SliderElement: NSViewRepresentable {
+    let title: String
+    let value: Double
+    let range: ClosedRange<Double>
+    let valueText: String
+    let set: (Double) -> Void
+    let move: (_ upward: Bool) -> Void
+    var orientation = NSAccessibilityOrientation.horizontal
+
+    func makeNSView(context: Context) -> Element { Element() }
+
+    func updateNSView(_ element: Element, context: Context) {
+        let oldValue = element.slider?.value
+        element.slider = self
+        element.isEnabled = context.environment.isEnabled
+        if let oldValue, oldValue != value {
+            NSAccessibility.post(element: element, notification: .valueChanged)
+        }
+    }
+
+    final class Element: NSView, NSAccessibilitySlider {
+        fileprivate var slider: SliderElement?
+        fileprivate var isEnabled = true
+
+        // The pointer goes through to the control, which SwiftUI draws and drags.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func isAccessibilityElement() -> Bool { true }
+        override func accessibilityRole() -> NSAccessibility.Role? { .slider }
+        override func accessibilityOrientation() -> NSAccessibilityOrientation { slider?.orientation ?? .horizontal }
+        override func accessibilityLabel() -> String? { slider?.title }
+        override func accessibilityValue() -> Any? { slider?.value }
+        override func accessibilityValueDescription() -> String? { slider?.valueText }
+        override func accessibilityMinValue() -> Any? { slider?.range.lowerBound }
+        override func accessibilityMaxValue() -> Any? { slider?.range.upperBound }
+        override func isAccessibilityEnabled() -> Bool { isEnabled }
+
+        override func setAccessibilityValue(_ value: Any?) {
+            guard isEnabled, let number = value as? NSNumber else { return }
+            slider?.set(number.doubleValue)
+        }
+
+        override func accessibilityPerformIncrement() -> Bool { perform { $0.move(true) } }
+        override func accessibilityPerformDecrement() -> Bool { perform { $0.move(false) } }
+
+        private func perform(_ action: (SliderElement) -> Void) -> Bool {
+            guard isEnabled, let slider else { return false }
+            action(slider)
+            return true
+        }
+    }
+}
+
+/// What a dot's bubble shows, on the exposure's strip or crop mode's straightening tapes: each thing
+/// it stands for, its symbol beside its name and what it is.
+struct DotBubble: View {
+    let items: [(systemImage: String, name: String, about: String)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(items, id: \.name) { item in
+                HStack(spacing: 10) {
+                    Image(systemName: item.systemImage)
+                        .font(.title)
+                        .frame(width: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.name)
+                            .fontWeight(.semibold)
+                        Text("\(item.about.prefix(1).uppercased())\(item.about.dropFirst()).")
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 240, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
 /// A control as Photos shows its main adjustments: frames of the photo across its range
-/// (``Controls/Strip``), with a line at the value; `marks` are dots under it. As in Photos, the
-/// value itself shows on the control's bar under Options. Clicking or dragging along it sets the
-/// value there; with Full Keyboard Access the arrow keys step it, and the system slider stands in
-/// for VoiceOver, reading the value in `format` and `unit`, with an action to go to each mark.
-/// Drawn here, as Photos' strip isn't one of SwiftUI's or AppKit's controls.
+/// (``Controls/Strip``), with a line at the value; `marks` are dots under it, each with a bubble
+/// (a popover) under the pointer. As in Photos, the value itself shows on the control's bar under
+/// Options. Clicking or dragging along it sets the value there, and clicking a dot chooses its
+/// mark; with Full Keyboard Access the arrow keys step it. Accessibility finds an AppKit slider in
+/// its place (``SliderElement``), reading the value in `format` and `unit`, with an action to choose
+/// each mark, as a click on its dot does. Drawn here, as Photos' strip isn't one of SwiftUI's or
+/// AppKit's controls.
 private struct ThumbnailStrip: View {
+    /// A dot under the strip, at `value`.
+    struct Mark {
+        /// What it stands for, which its bubble shows: a symbol, a name and what it is, for each.
+        let items: [(systemImage: String, name: String, about: String)]
+        let value: Double
+        /// Whether the value is on it: it's then in the accent colour.
+        let isOn: Bool
+        /// What a click on its dot does.
+        let choose: () -> Void
+
+        var name: String { items.map(\.name).formatted(.list(type: .and)) }
+    }
+
     let title: String
     @Binding var value: Double
     let range: ClosedRange<Double>
@@ -815,16 +1215,16 @@ private struct ThumbnailStrip: View {
     let unit: String
     /// None until the model has made them.
     let frames: [CGImage]?
-    let marks: [(name: String, value: Double)]
-    let onEditingChanged: (Bool) -> Void
+    let marks: [Mark]
+    /// The value of the mark whose dot the pointer is on.
+    @Binding var hoveredMark: Double?
+    let hold: ControlHold
     @State private var width: CGFloat = 0
-    @State private var isDragging = false
-    @Environment(PhotoModel.self) private var model
     @Environment(\.isEnabled) private var isEnabled
 
     init(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>, step: Double,
          format: FloatingPointFormatStyle<Double>, unit: String = "", frames: [CGImage]?,
-         marks: [(name: String, value: Double)] = [], onEditingChanged: @escaping (Bool) -> Void = { _ in }) {
+         marks: [Mark] = [], hoveredMark: Binding<Double?> = .constant(nil), hold: ControlHold = .plain) {
         self.title = title
         _value = value
         self.range = range
@@ -833,11 +1233,23 @@ private struct ThumbnailStrip: View {
         self.unit = unit
         self.frames = frames
         self.marks = marks
-        self.onEditingChanged = onEditingChanged
+        _hoveredMark = hoveredMark
+        self.hold = hold
     }
 
+    /// A dot's width, in points: 6 under the pointer.
+    static let dotSize: CGFloat = 4
+    /// How far from a dot, in points, a click still lands on it: about a third of a stop, where the
+    /// dots alone are ``dotSize`` across.
+    private static let dotReach: CGFloat = 8
+    /// The height of the dots' row, the dots 4 points under the frames.
+    private static let dotsHeight: CGFloat = 8
+    /// How far under the dots' row a click or the pointer still reaches its dots: into the space
+    /// above the next control, so the row is taller to point at than it is in the layout.
+    private static let dotsReachBelow: CGFloat = 4
+
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 0) {
             HStack(spacing: 0) {
                 if let frames {
                     ForEach(frames.indices, id: \.self) { index in
@@ -859,58 +1271,155 @@ private struct ThumbnailStrip: View {
             .clipShape(.rect(cornerRadius: 5))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .contentShape(.rect)
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { drag in
-                    if !isDragging {
-                        isDragging = true
-                        model.isAdjusting = true
-                        onEditingChanged(true)
-                    }
-                    guard width > 0 else { return }
-                    value = range.stepped(range.lowerBound + drag.location.x / width * (range.upperBound - range.lowerBound), by: step)
-                }
-                .onEnded { _ in endDrag() })
-            // A drag cut off as the strip goes (its window closed, say) never ends otherwise.
-            .onDisappear {
-                if isDragging {
-                    endDrag()
-                }
+            .heldDrag(DragGesture(minimumDistance: 0)) { _ in
+                hold
+            } moved: { drag in
+                guard width > 0 else { return }
+                value = range.stepped(range.lowerBound + drag.location.x / width * (range.upperBound - range.lowerBound), by: step)
+            } ended: { _ in
             }
             if !marks.isEmpty {
-                ZStack(alignment: .leading) {
+                ZStack {
                     ForEach(marks, id: \.value) { mark in
-                        Circle().fill(.secondary)
-                            .frame(width: 4, height: 4)
-                            .offset(x: range.fraction(of: mark.value) * width - 2)
+                        let size = mark.value == hoveredMark ? Self.dotSize + 2 : Self.dotSize
+                        Circle().fill(mark.isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                            .frame(width: size, height: size)
+                            // As tall as the row reaches, so the bubble hangs from below where the
+                            // pointer can be on the dot: under the pointer, it would take the hover
+                            // away from the dot, and close.
+                            .frame(height: Self.dotsHeight + Self.dotsReachBelow)
+                            .popover(isPresented: Binding {
+                                hoveredMark == mark.value
+                            } set: { isPresented in
+                                if !isPresented, hoveredMark == mark.value {
+                                    hoveredMark = nil
+                                }
+                            }, attachmentAnchor: .point(.bottom), arrowEdge: .bottom) {
+                                DotBubble(items: mark.items)
+                                    // It follows the pointer: a click outside it is for the strip.
+                                    .interactiveDismissDisabled()
+                            }
+                            .position(x: range.fraction(of: mark.value) * width,
+                                      y: (Self.dotsHeight + Self.dotsReachBelow) / 2)
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: 4, maxHeight: 4, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: Self.dotsHeight + Self.dotsReachBelow,
+                       maxHeight: Self.dotsHeight + Self.dotsReachBelow)
+                .contentShape(.rect)
+                .onContinuousHover { phase in
+                    var hovered: Double?
+                    if case .active(let location) = phase {
+                        hovered = dot(at: location.x)?.value
+                    }
+                    if hovered != hoveredMark {
+                        hoveredMark = hovered
+                    }
+                }
+                .onTapGesture { location in
+                    dot(at: location.x)?.choose()
+                }
+                // In the layout, only the row: what it reaches below lies in the space over the
+                // next control.
+                .padding(.bottom, -Self.dotsReachBelow)
             }
         }
         .opacity(isEnabled ? 1 : 0.5)
         .focusable(interactions: .activate)
         .onMoveCommand { direction in
             switch direction {
-            case .left: value = range.stepped(value - step, by: step)
-            case .right: value = range.stepped(value + step, by: step)
+            case .left: moveOneStep(upward: false)
+            case .right: moveOneStep(upward: true)
             default: break
             }
         }
-        .accessibilityRepresentation {
-            Slider(value: $value, in: range, step: step) { Text(title) }
-                .accessibilityValue(unit.isEmpty ? value.formatted(format) : "\(value.formatted(format)) \(unit)")
+        // Accessibility finds the AppKit slider behind it instead.
+        .accessibilityHidden(true)
+        .background {
+            SliderElement(title: title, value: value, range: range,
+                          valueText: unit.isEmpty ? value.formatted(format) : "\(value.formatted(format)) \(unit)",
+                          set: { value = range.stepped($0, by: step) },
+                          move: { moveOneStep(upward: $0) })
                 .accessibilityActions {
                     ForEach(marks, id: \.value) { mark in
-                        Button(mark.name) { value = mark.value }
+                        Button(mark.name, action: mark.choose)
                     }
                 }
         }
     }
 
-    private func endDrag() {
-        isDragging = false
-        model.isAdjusting = false
-        onEditingChanged(false)
+    private func moveOneStep(upward: Bool) {
+        value = range.stepped(value + (upward ? step : -step), by: step)
+    }
+
+    /// The mark whose dot is nearest `x`, within ``dotReach``.
+    private func dot(at x: CGFloat) -> Mark? {
+        func distance(_ mark: Mark) -> CGFloat { abs(range.fraction(of: mark.value) * width - x) }
+        return marks.filter { distance($0) <= Self.dotReach }.min { distance($0) < distance($1) }
+    }
+}
+
+/// A ``ValueSlider``'s ruler: a line at each value a drag stops on. A line for every step when
+/// they're at least ``minimumSpacing`` apart; when they aren't, every 2nd, 5th, 10th… step, so
+/// the lines still fall on round values. Lines are counted from the neutral value (0 without
+/// one), every 5th long and every 10th bright, and the range's two ends are lines too.
+struct SliderRuler {
+    enum Rank: Comparable {
+        case short, long, bright
+    }
+
+    struct Line: Equatable {
+        let value: Double
+        let rank: Rank
+    }
+
+    /// The closest two lines get, in points. Closer, they blur into grey, and a trackpad click at
+    /// each buzzes.
+    static let minimumSpacing: CGFloat = 4
+
+    /// From the lower bound up.
+    let lines: [Line]
+    /// Half a step: values closer than this to a line are on it.
+    private let tolerance: Double
+
+    init(range: ClosedRange<Double>, step: Double, neutral: Double?, width: CGFloat) {
+        let steps = Int(((range.upperBound - range.lowerBound) / step).rounded())
+        let pointsPerStep = width / CGFloat(steps)
+        let stepsPerLine = [1, 2, 5, 10, 20, 50, 100].first { CGFloat($0) * pointsPerStep >= Self.minimumSpacing } ?? steps
+        let anchor = Int((((neutral ?? 0) - range.lowerBound) / step).rounded())
+        lines = (0...steps).compactMap { index in
+            let fromAnchor = index - anchor
+            let isCounted = fromAnchor.isMultiple(of: stepsPerLine)
+            guard isCounted || index == 0 || index == steps else { return nil }
+            let count = fromAnchor / stepsPerLine
+            let rank: Rank = !isCounted ? .short : count.isMultiple(of: 10) ? .bright : count.isMultiple(of: 5) ? .long : .short
+            // The value as `stepped(_:by:)` makes it, so a step typed and the line are one value, and
+            // the upper end exactly, as rounding can land it a hair either side.
+            return Line(value: index == steps ? range.upperBound : range.lowerBound + Double(index) * step, rank: rank)
+        }
+        tolerance = step / 2
+    }
+
+    /// The line nearest `value`: where a drag to it stops.
+    func nearestLine(to value: Double) -> Double {
+        // Never empty: the lower bound is always a line.
+        lines.min { abs($0.value - value) < abs($1.value - value) }!.value
+    }
+
+    /// The next line above `value`, or below it, from a line or from between two; nil past the last.
+    func line(after value: Double, upward: Bool) -> Double? {
+        upward ? lines.first { $0.value > value + tolerance }?.value : lines.last { $0.value < value - tolerance }?.value
+    }
+
+    /// The strongest line a move from `old` to `new` reaches: those it passes and the one it stops
+    /// on, not the one it leaves.
+    func strongestLine(from old: Double, to new: Double) -> Rank? {
+        lines.filter { line in
+            new > old
+                ? line.value > old + tolerance && line.value < new + tolerance
+                : line.value < old - tolerance && line.value > new - tolerance
+        }
+        .map(\.rank)
+        .max()
     }
 }
 

@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/nainajnahO/SpektraMac/releases/latest"><img src="https://img.shields.io/github/v/release/nainajnahO/SpektraMac" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/status-beta-f2a23c" alt="Status: beta">
-  <img src="https://img.shields.io/badge/macOS-26.5%2B-111111" alt="macOS 26.5 or newer">
+  <img src="https://img.shields.io/badge/macOS-27%2B-111111" alt="macOS 27 or newer">
   <img src="https://img.shields.io/badge/Swift%20%2B%20Metal-F05138" alt="Swift and Metal">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/nainajnahO/SpektraMac" alt="Licence: GPL-3.0"></a>
 </p>
@@ -47,13 +47,13 @@ film itself) and its scan.
 
 ## Features
 
-- **20 films, 8 papers.** Colour negatives (Portra, Ektar, Gold, Ultramax, Fujifilm Pro 400H, C200, X-Tra), slides
-  (Velvia, Provia, Ektachrome, Kodachrome) and motion picture film (Vision3 50D to 500T), printed on Kodak and Fujifilm
-  papers or Kodak's cinema print films, or viewed as film.
-- **The camera.** Exposure metered on the whole frame, or on the faces, people or objects it finds, and remembered
-  from photo to photo; highlight recovery; diffusion filters (Glimmerglass, Black Pro-Mist, Pro-Mist, CineBloom).
+- **22 films, 9 papers.** Colour negatives (Portra, Ektar, Gold, Ultramax, Fujifilm Pro 400H, C200, X-Tra), slides
+  (Velvia, Provia, Ektachrome, Kodachrome), motion picture film (Vision3 50D to 500T) and black-and-white film
+  (Double-X, Tri-X Reversal), printed on Kodak and Fujifilm papers or Kodak's cinema print films, or viewed as film.
+- **The camera.** Exposure from the photo as shot, with a click to meter it on the whole frame, or on the faces,
+  people or objects it finds; highlight recovery; diffusion filters (Glimmerglass, Black Pro-Mist, Pro-Mist, CineBloom).
 - **The film.** Halation and light scattering in the emulsion, the DIR couplers behind film's saturation and edge
-  contrast, and grain from silver halide particles.
+  contrast, grain from silver halide particles, and for black-and-white film the development time.
 - **The print.** Enlarger exposure and colour filters, preflash, paper contrast, a darkroom burn for bright skies,
   a diffusion filter on the enlarger and glare, with the print's tone curve on a graph you can drag.
 - **Live.** A preview in about 20 ms while you drag, and the full look when you let go. Point at a film or paper in
@@ -66,7 +66,7 @@ film itself) and its scan.
   <tr>
     <td width="50%"><img src="docs/images/metering.webp" alt="The Exposure strip held at the Objects mark: the rocket and its tower are tinted pink"><br>
       <b>Metering.</b> Apple's Vision finds the faces, people and objects in a photo, and each gets a mark on the
-      Exposure strip. Hold the strip to see what a mark meters.</td>
+      Exposure strip. Point at a mark's dot to see what it meters.</td>
     <td width="50%"><img src="docs/images/burn.webp" alt="A Burn slider held: the rocket's white body shows white on black"><br>
       <b>Burn.</b> Extra print exposure where the photo is bright, as a darkroom printer burns in a sky. Hold a Burn
       slider to see what burns.</td>
@@ -88,7 +88,9 @@ memory, against the Python Spektrafilm it ports, on the same photo:
 | Full render, 6960 × 4640 (32 MP) | | 0.58 s | |
 
 Kodak Portra 400 printed on Kodak Portra Endura with grain, halation, couplers and glare; the previews in preview
-mode (no grain or blurs) on both; the best of several runs. To time SpektraMac on your own photo:
+mode (no grain or blurs) on both; the best of several runs. `tools/benchmark.sh` measures SpektraMac's four rows, and
+saves of 50 and 100 MP for time and memory, against the figures recorded in `tools/benchmark-baseline.tsv`, and says
+which got slower. To time SpektraMac on your own photo:
 
 ```sh
 swift run -c release --package-path Engine spektra-cli benchmark photo.jpg
@@ -98,10 +100,21 @@ swift run -c release --package-path Engine spektra-cli benchmark photo.jpg
 
 The results match the Python reference stage by stage. The reference is Spektrafilm's `main` at commit
 [`3bb2c2d`](https://github.com/andreavolpato/spektrafilm/commit/3bb2c2d2801ff68b92019cf1dbcbb133d60832bc) (June
-2026), which has no release of its own. The tests compare every step of the pipeline with dumps from the Python code:
-negatives, slides and motion picture film, on a test chart and on a photo. Where the Mac takes a faster route, such as
-Apple's blurs, the difference is measured and kept small. [How SpektraMac ports Spektrafilm](docs/porting.md) lists every
-ported step with its speed and accuracy against Python, and shows each place it does something differently.
+2026), which has no release of its own. The tests compare every step of the pipeline with dumps from the Python code,
+on a test chart and on a photo, and they check every film and every paper Spektrafilm has, negatives, slides and
+motion picture film. Printed, each film's colours are within 0.18 of Python's as ΔE2000, where 1 is about the smallest
+difference you can see; each slide matches stage by stage to within a few millionths. Where the Mac takes a faster
+route, such as Apple's blurs, the difference is measured and kept small. [How SpektraMac ports
+Spektrafilm](docs/porting.md) lists every ported step with its speed and accuracy against Python,
+[every film and paper](docs/porting.md#every-film-and-paper) with its own, and shows each place it does something
+differently.
+
+The black-and-white stocks (Double-X, Tri-X Reversal and the print film 2302) aren't in that commit. Their data, and
+the rules for a film of one layer, are from Spektrafilm's `dev` branch at
+[`6cd00c8`](https://github.com/andreavolpato/spektrafilm/commit/6cd00c8d4f30b5b550f50f4bbd3753c9f2a48507), and they
+match it stage by stage as closely, with `dev`'s newer steps set to the ones ported here.
+[Black-and-white film](docs/porting.md#black-and-white-film) says what that leaves out, the coarser grain `dev` gives
+these films above all.
 
 To install the same Spektrafilm:
 
@@ -111,7 +124,7 @@ uv tool install "spektrafilm @ git+https://github.com/andreavolpato/spektrafilm@
 
 ## Build from source
 
-There's no download yet. You need macOS 26.5 or newer and [Xcode 27](https://developer.apple.com/xcode/).
+There's no download yet. You need macOS 27 or newer and [Xcode 27](https://developer.apple.com/xcode/).
 
 1. Clone the repository and open the project:
 
@@ -130,7 +143,7 @@ There's no download yet. You need macOS 26.5 or newer and [Xcode 27](https://dev
 | `App/` | SwiftUI app |
 | `Engine/` | `SpektraEngine` Swift package (Metal shaders, host code, tests) and the `spektra-cli` tool |
 | `Engine/Sources/SpektraEngine/Resources/` | Film and paper profiles and spectral tables exported from Spektrafilm |
-| `tools/` | Python scripts that export that data and make the parity tests' reference data from Spektrafilm |
+| `tools/` | Python scripts that export that data from Spektrafilm and make the parity tests' reference data and the porting report; shell scripts that time renders and saves against a baseline, and compare SpektraMac with newer Spektrafilm commits |
 | `docs/` | User guide, and how the port compares with Spektrafilm |
 
 To run the tests or send a change, see [CONTRIBUTING.md](CONTRIBUTING.md). See the
