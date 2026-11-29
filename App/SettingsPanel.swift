@@ -92,7 +92,7 @@ struct SettingsPanel: View {
                             .help("The blur over the grain, in pixels of the render.")
                     }
                 case .presets:
-                    PresetsPanel()
+                    EmptyView() // The inspector gives the preset list its own scrolling area.
                 case .print:
                     if model.controls.scanFilm {
                         Text(model.isSlideFilm

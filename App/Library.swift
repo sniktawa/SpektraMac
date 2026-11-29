@@ -99,6 +99,8 @@ final class LibraryModel {
     /// Set only here, and by pasting edits and applying presets (Presets.swift).
     var items: [LibraryItem] = []
     var selection: Set<LibraryItem.ID> = []
+    /// The most recently chosen thumbnail within a multiple selection.
+    var primarySelection: LibraryItem.ID?
     /// The photo open in Edit.
     private(set) var currentID: LibraryItem.ID?
     var filter: Filter = .all
@@ -164,6 +166,7 @@ final class LibraryModel {
             return
         }
         currentID = item.id
+        primarySelection = item.id
         // Keeps a selection the photo is in, so it's still there to export.
         if !selection.contains(item.id) {
             selection = [item.id]
@@ -187,11 +190,25 @@ final class LibraryModel {
         edit(shown[next])
     }
 
-    /// The step's button: Edit opens the selected photo if none is open yet.
+    /// Keep the active thumbnail across the grid, filmstrip and step buttons.
     func go(to step: WorkflowStep) {
-        if step == .edit, currentID == nil, let first = shownItems.first(where: { selection.contains($0.id) }) ?? shownItems.first {
-            edit(first)
-            return
+        guard step != self.step else { return }
+        if step == .edit {
+            let shown = shownItems
+            let selected = shown.first { $0.id == primarySelection && selection.contains($0.id) }
+                ?? shown.first { selection.contains($0.id) }
+            if let target = selected ?? currentItem ?? shown.first {
+                if target.id != currentID || (!photos.isLoading && photos.photo?.url != url(of: target)) {
+                    edit(target)
+                    return
+                }
+                if !selection.contains(target.id) { selection = [target.id] }
+                primarySelection = target.id
+            }
+        } else if step == .importing, self.step == .edit, let currentItem {
+            if !selection.contains(currentItem.id) { selection = [currentItem.id] }
+            primarySelection = currentItem.id
+            if !shownItems.contains(where: { $0.id == currentItem.id }) { filter = .all }
         }
         self.step = step
     }
@@ -537,6 +554,7 @@ final class LibraryModel {
         projectName = name
         self.items = items
         currentID = nil
+        primarySelection = nil
         selection = []
         step = .importing
         rememberProject(url)
@@ -553,6 +571,7 @@ final class LibraryModel {
     private func load(from url: URL) {
         projectURL = url
         currentID = nil
+        primarySelection = nil
         selection = []
         thumbnails = [:]
         resolvedURLs = [:]

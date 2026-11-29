@@ -157,25 +157,33 @@ struct LibraryView: View {
 
     private var grid: some View {
         let shown = library.shownItems
-        return ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: library.thumbnailSize), spacing: 14)], spacing: 14) {
-                ForEach(shown) { item in
-                    ThumbnailCell(item: item, size: library.thumbnailSize,
-                                  isSelected: library.selection.contains(item.id))
-                        // One gesture, not a double tap and a single one: the single one would wait out
-                        // the double-click time, by which ⌘ or ⇧ may be let go.
-                        .onTapGesture {
-                            let event = NSApp.currentEvent
-                            if event?.clickCount == 2 {
-                                library.edit(item)
-                            } else {
-                                select(item, in: shown, modifiers: event?.modifierFlags ?? [])
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: library.thumbnailSize), spacing: 14)], spacing: 14) {
+                    ForEach(shown) { item in
+                        ThumbnailCell(item: item, size: library.thumbnailSize,
+                                      isSelected: library.selection.contains(item.id))
+                            // One gesture, not a double tap and a single one: the single one would wait out
+                            // the double-click time, by which ⌘ or ⇧ may be let go.
+                            .onTapGesture {
+                                let event = NSApp.currentEvent
+                                if event?.clickCount == 2 {
+                                    library.edit(item)
+                                } else {
+                                    select(item, in: shown, modifiers: event?.modifierFlags ?? [])
+                                }
                             }
-                        }
-                        .contextMenu { menu(for: item) }
+                            .contextMenu { menu(for: item) }
+                            .id(item.id)
+                    }
+                }
+                .padding(14)
+            }
+            .onAppear {
+                if let id = library.primarySelection, library.selection.contains(id) {
+                    proxy.scrollTo(id, anchor: .center)
                 }
             }
-            .padding(14)
         }
         .background(.black.opacity(0.03))
         .onKeyPress(characters: ["a"]) { press in
@@ -184,8 +192,8 @@ struct LibraryView: View {
             return .handled
         }
         .onKeyPress(.return) {
-            guard let item = shown.first(where: { library.selection.contains($0.id) }) else { return .ignored }
-            library.edit(item)
+            guard shown.contains(where: { library.selection.contains($0.id) }) else { return .ignored }
+            library.go(to: .edit)
             return .handled
         }
         .onDeleteCommand { library.remove(library.selection) }
@@ -205,6 +213,7 @@ struct LibraryView: View {
             library.selection = [item.id]
             selectionAnchor = item.id
         }
+        library.primarySelection = library.selection.contains(item.id) ? item.id : shown.first { library.selection.contains($0.id) }?.id
     }
 
     @ViewBuilder private func menu(for item: LibraryItem) -> some View {

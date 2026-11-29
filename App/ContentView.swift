@@ -50,29 +50,27 @@ struct ContentView: View {
             // as the inspector lies over the canvas rather than beside it. View › Hide Inspector
             // hides it (``InspectorCommands``): the toolbar has no button for it.
             .inspector(isPresented: $showsSettings) {
-                SettingsPanel(category: category)
-                    .background(HostingViewName(name: "Settings"))
-                    // Greyed out while the canvas shows the original, or the photo to crop: they set
-                    // the edit.
-                    .disabled(model.showsOriginal || model.isCropping)
-                    .inspectorColumnWidth(290)
-                    // A fixed width still lets a drag on the inspector's edge hide it, under a
-                    // pointer that promises a resize: View › Hide Inspector is the way to hide it.
-                    .interactiveDismissDisabled()
-                    // In the inspector's own part of the toolbar, so centred over the panel. Only
-                    // while it shows: macOS keeps a hidden inspector's toolbar items in the toolbar.
-                    .toolbar {
-                        if showsSettings {
-                            ToolbarSpacer(.flexible)
-                            ToolbarItem {
-                                Picker("Settings", selection: $category) {
-                                    ForEach(SettingsCategory.allCases, id: \.self) { Text($0.rawValue) }
-                                }
-                                .pickerStyle(.segmented)
-                            }
-                            ToolbarSpacer(.flexible)
+                VStack(spacing: 0) {
+                    Picker("Settings", selection: $category) {
+                        ForEach(SettingsCategory.allCases, id: \.self) { Text($0.rawValue) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    Group {
+                        if category == .presets {
+                            PresetsPanel()
+                        } else {
+                            SettingsPanel(category: category)
                         }
                     }
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .disabled(model.showsOriginal || model.isCropping)
+                }
+                .background(HostingViewName(name: "Settings"))
+                .inspectorColumnWidth(290)
+                .interactiveDismissDisabled()
             }
             // The window's content, around the photo's column and the inspector's.
             .background(HostingViewName(name: "Editor"))
