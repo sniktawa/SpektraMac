@@ -57,9 +57,10 @@ final class PresetLibrary {
     }
 
     /// Saves `controls`' `groups` as a preset named `name`, replacing one of that name.
-    func save(_ controls: Controls, groups: Set<Group>, name: String) throws {
+    func save(_ controls: Controls, exposureEV: Double, groups: Set<Group>, name: String) throws {
         try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
         var json = try JSONSerialization.jsonObject(with: controls.preset()) as? [String: Any] ?? [:]
+        if groups.contains(.exposure) { json["selectedExposureEV"] = exposureEV }
         json[Self.includesKey] = Group.allCases.filter(groups.contains).map(\.rawValue)
         let data = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: url(named: name), options: .atomic)
@@ -67,17 +68,20 @@ final class PresetLibrary {
     }
 
     /// A preset's controls, and the groups it sets.
-    func load(_ preset: SavedPreset) throws -> (controls: Controls, groups: Set<Group>) {
+    func load(_ preset: SavedPreset) throws -> (controls: Controls, groups: Set<Group>, exposure: ProjectExposure?) {
         try Self.read(Data(contentsOf: preset.url))
     }
 
-    static func read(_ data: Data) throws -> (controls: Controls, groups: Set<Group>) {
+    static func read(_ data: Data) throws -> (controls: Controls, groups: Set<Group>, exposure: ProjectExposure?) {
         let controls = try Controls(preset: data)
-        let includes = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?[includesKey] as? [String]
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let includes = json?[includesKey] as? [String]
         // A preset saved before presets said what they set has every group but the framing, which
         // is each photo's.
         let groups = includes.map { Set($0.compactMap(Group.init(rawValue:))) } ?? Set(Group.allCases).subtracting([.crop])
-        return (controls, groups)
+        let exposure = (json?["selectedExposureEV"] as? Double).map { ProjectExposure(offset: $0) }
+            ?? ProjectExposure.legacy(data)
+        return (controls, groups, groups.contains(.exposure) ? exposure : nil)
     }
 
     func rename(_ preset: SavedPreset, to name: String) throws {
@@ -171,20 +175,22 @@ extension LibraryModel {
     func copyEdits(_ groups: Set<Group>? = nil) {
         guard let source = copySourceControls else { return }
         let groups = groups ?? copyGroups
-        copiedEdits = (source, groups)
+        let exposure = step == .edit ? ProjectExposure(offset: photos.exposureEV)
+            : items.first { selection.contains($0.id) }?.savedExposure ?? .asShot
+        copiedEdits = (source, exposure, groups)
         status = "Copied \(groups.count == Group.allCases.count ? "all edits" : groups.sorted { $0.title < $1.title }.map(\.title).formatted())"
     }
 
     func pasteEdits() {
         guard let copiedEdits else { return }
-        apply(copiedEdits.controls, groups: copiedEdits.groups, named: "Paste Edits")
+        apply(copiedEdits.controls, groups: copiedEdits.groups, exposure: copiedEdits.groups.contains(.exposure) ? copiedEdits.exposure : nil, named: "Paste Edits")
     }
 
     func applyPreset(_ preset: SavedPreset) {
         defer { presets.reload() }
         do {
-            let (controls, groups) = try presets.load(preset)
-            apply(controls, groups: groups, named: "Apply Preset “\(preset.name)”")
+            let (controls, groups, exposure) = try presets.load(preset)
+            apply(controls, groups: groups, exposure: exposure, named: "Apply Preset “\(preset.name)”")
         } catch {
             photos.failure = PhotoModel.Failure(title: "Couldn't apply the preset “\(preset.name)”.",
                                                message: error.localizedDescription)
@@ -193,16 +199,17 @@ extension LibraryModel {
 
     /// `source`'s `groups` over each target photo's own settings: the open one through its controls,
     /// so its render and its undo follow; the rest as stored settings, with one undo step for them.
-    private func apply(_ source: Controls, groups: Set<Group>, named name: String) {
+    private func apply(_ source: Controls, groups: Set<Group>, exposure: ProjectExposure? = nil, named name: String) {
         let source = photos.checkedControls(source)
         let targets = pasteTargets
         let open = currentID.flatMap { id in photos.photo != nil && (targets.contains(id) || step == .edit) ? id : nil }
         if open != nil {
-            photos.apply(PhotoModel.copying(groups, from: source, into: photos.controls), named: name)
+            photos.apply(PhotoModel.copying(groups, from: source, into: photos.controls), exposure: exposure, named: name)
         }
-        var before: [LibraryItem.ID: Data?] = [:]
+        var before: [LibraryItem.ID: (Data?, ProjectExposure?)] = [:]
         for index in items.indices where targets.contains(items[index].id) && items[index].id != open {
-            before[items[index].id] = items[index].controlsPreset
+            before[items[index].id] = (items[index].controlsPreset, items[index].exposure)
+            items[index].exposure = exposure ?? items[index].savedExposure
             let merged = PhotoModel.copying(groups, from: source, into: controls(of: items[index]))
             items[index].controlsPreset = try? merged.preset()
         }
@@ -216,12 +223,12 @@ extension LibraryModel {
     }
 
     /// Puts photos' stored settings back as they were, registering Redo.
-    private func restore(_ presets: [LibraryItem.ID: Data?], named name: String) {
-        var current: [LibraryItem.ID: Data?] = [:]
+    private func restore(_ presets: [LibraryItem.ID: (Data?, ProjectExposure?)], named name: String) {
+        var current: [LibraryItem.ID: (Data?, ProjectExposure?)] = [:]
         for index in items.indices {
             guard let preset = presets[items[index].id] else { continue }
-            current[items[index].id] = items[index].controlsPreset
-            items[index].controlsPreset = preset
+            current[items[index].id] = (items[index].controlsPreset, items[index].exposure)
+            (items[index].controlsPreset, items[index].exposure) = preset
         }
         scheduleSave()
         photos.undoManager?.registerUndo(withTarget: self) { library in library.restore(current, named: name) }
@@ -322,7 +329,7 @@ extension LibraryModel {
 
     func savePreset(named name: String, groups: Set<Group>) {
         do {
-            try presets.save(photos.controls, groups: groups, name: name)
+            try presets.save(photos.controls, exposureEV: photos.exposureEV, groups: groups, name: name)
             status = "Saved preset “\(name)”"
         } catch {
             photos.failure = PhotoModel.Failure(title: "Couldn't save the preset “\(name)”.", message: error.localizedDescription)

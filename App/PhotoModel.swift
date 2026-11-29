@@ -5,6 +5,7 @@ import ImageIO
 import Observation
 import SpektraEngine
 import UniformTypeIdentifiers
+import Vision
 import os
 
 @MainActor
@@ -16,11 +17,11 @@ final class PhotoModel {
         let message: String
     }
 
-    /// The open photo (on the engine's GPU): its file name, size and preview size, and what the
-    /// metering marks found in it.
+    /// The open photo (on the engine's GPU), all of it or framed: its file name, size and preview
+    /// size, and what the metering marks found in it.
     struct Photo: Identifiable {
-        let id = UUID()
-        /// The file it was opened from, which the library knows it by.
+        /// The same through a framing: it's the file that opened.
+        var id = UUID()
         let url: URL
         let name: String
         let width: Int
@@ -30,64 +31,83 @@ final class PhotoModel {
         let metering: MeteringReadings
         /// The region each mark meters, white with the weight as alpha.
         let meteringOverlays: [MeteringMark: CGImage]
+        /// The size it opened at.
+        let wholeWidth: Int
+        let wholeHeight: Int
+        /// How that's turned and cropped, the crop in whole pixels. The photo's own, apart from the
+        /// controls: no preset or film's defaults has a framing, and the next photo opens whole.
+        var framing = Framing.whole
+
+        /// All of it, in its own pixels.
+        var wholeBounds: CGRect { CGRect(x: 0, y: 0, width: wholeWidth, height: wholeHeight) }
     }
-    /// A new photo empties the kept renders and the strips, and renders at once, showing its edit.
+    /// A new photo, or the open one cropped another way, stops the last render, empties the kept
+    /// renders and the strips, and renders at once, showing its edit.
     private(set) var photo: Photo? {
         didSet {
+            // The last photo's render may have started while the engine opened this one, and waited
+            // behind it, holding that photo's size and readings. With its preview in flight, this
+            // one's own render would return at once, leaving that one to make the strips (#320).
+            stopRendering()
             finishedRenders.removeAllObjects()
             strips = [:]
-            stripControls = nil
-            original = nil
+            stripEdit = nil
+            if photo?.id != oldValue?.id {
+                wholeOriginal = nil
+                horizons = [:]
+                horizonsLookedFor = []
+            }
+            updateOriginal()
             showsOriginal = false
-            lastFinishedRender = nil
-            cropAspect = .free
             scheduleRender()
         }
     }
-    /// The open photo as macOS shows it, upright and at full size (``loadOriginal(of:)``): what a
-    /// click on the canvas shows in place of the edit.
+    /// The open photo as macOS shows it, upright and at full size (``loadOriginal(of:)``), cropped
+    /// as the photo is: what a click on the canvas shows in place of the edit.
     private(set) var original: CGImage?
+    /// All of it: ``original`` is cut from it, and crop mode shows it.
+    private(set) var wholeOriginal: CGImage?
     /// The canvas shows ``original`` in place of the edit, and the settings are greyed out.
     var showsOriginal = false
     /// The photo's EXIF, GPS and IPTC records, for saved renderings.
     @ObservationIgnored private var metadata: PhotoMetadata?
-    /// What the sidebar and the Print | Film switch set; every change re-renders the preview, and
-    /// can be undone (``registerUndo(from:)``), a drag or a menu's choice in one step.
-    var controls = Controls() {
+    /// The photo's edit: the look and the photo's own exposure. Every change re-renders the preview,
+    /// and can be undone (``registerUndo(from:)``), a drag or a menu's choice in one step.
+    var edit = Edit() {
         didSet {
             showsFilm = controls.scanFilm
-            framing = controls.framing
             isSlideFilm = films.first { $0.stock == controls.film }?.type == .positive
-            // The framing is the canvas's to show, not the engine's to render: the thumbnail follows it.
-            if controls.unframed != oldValue.unframed {
-                scheduleRender()
-            } else if controls.framing != oldValue.framing {
-                scheduleFramedThumbnail()
-            }
-            if controlsBeforeChange == nil && controls != oldValue {
+            scheduleRender()
+            if editBeforeChange == nil && edit != oldValue {
                 registerUndo(from: oldValue)
             }
-            if controls != oldValue, !isApplyingPhotoControls, let photo {
-                onControlsChanged?(photo.url, controls)
+            if edit != oldValue, !isApplyingPhotoControls, let photo {
+                onControlsChanged?(photo.url, controls, exposureEV)
+                if controls.resetting(.crop, to: oldValue.controls) != controls { applyStoredFrame() }
             }
         }
     }
     /// Told the open photo's new controls at each change, so the library keeps each photo's own.
-    @ObservationIgnored var onControlsChanged: ((URL, Controls) -> Void)?
+    @ObservationIgnored var onControlsChanged: ((URL, Controls, Double) -> Void)?
     /// While a photo's own settings, or the app's last ones, are applied: not a change to report.
     @ObservationIgnored private var isApplyingPhotoControls = false
     /// Told each finished screen-size render of the open photo, for the library's thumbnails.
     @ObservationIgnored var onFinishedRender: ((URL, CGImage) -> Void)?
-    /// The open photo's last finished screen-size render, unframed: framed again for the thumbnail
-    /// when only the framing changes.
-    @ObservationIgnored private var lastFinishedRender: CGImage?
-    @ObservationIgnored private var framedThumbnailTask: Task<Void, Never>?
+    /// The look, which the sidebar and the Print | Film switch set: what a preset, a film's saved
+    /// defaults and the last settings hold, and what carries over from one photo to the next.
+    var controls: Controls {
+        get { edit.controls }
+        set { edit.controls = newValue }
+    }
+    /// The exposure, in stops over the photo as shot: the photo's own, which no look sets.
+    var exposureEV: Double {
+        get { edit.exposureEV }
+        set { edit.exposureEV = newValue }
+    }
     /// What the toolbar's Print | Film switch shows, as the controls have it: apart from them, so
     /// the switch isn't laid out again at every step of a slider (setting an observed property to
     /// the value it has notifies no one).
     private(set) var showsFilm = false
-    /// How the canvas frames the photo, as the controls have it: apart from them for the same reason.
-    private(set) var framing = Framing()
     /// A slide is viewed, never printed: every paper is negative-working, so a printed slide
     /// comes out as a negative image.
     private(set) var isSlideFilm = false
@@ -101,7 +121,7 @@ final class PhotoModel {
     /// What choosing `film` sets the controls to (``film``).
     func controls(choosing film: String) -> Controls {
         var chosen = savedDefaults(for: film) ?? controls.choosing(film: film, from: films)
-        chosen.framing = controls.framing
+        chosen = chosen.resetting(.crop, to: controls)
         return chosen
     }
     var filmName: String { filmName(of: controls) }
@@ -109,29 +129,26 @@ final class PhotoModel {
     var paperName: String { papers.first { $0.stock == controls.paper }?.name ?? controls.paper }
     var films: [ProfileInfo] { engine?.films ?? [] }
     var papers: [ProfileInfo] { engine?.papers ?? [] }
-    /// The exposure the slider shows, in stops over the photo as shot (``Controls/exposureEV(readings:)``).
-    /// Set near a mark, it lands on the mark (``Controls/settingExposure(_:readings:)``).
-    var exposureEV: Double {
-        get { photo.map { controls.exposureEV(readings: $0.metering) } ?? controls.exposureOffsetEV }
-        set {
-            guard let photo else { return }
-            controls = controls.settingExposure(newValue, readings: photo.metering)
-        }
+    /// A black-and-white stock has one layer, so settings between or across a colour stock's
+    /// three have nothing to set: the couplers' saturation on such a film, and on such a paper
+    /// the tone graph's curve per colour, and the filters that balance a print's colour if the
+    /// film is one too.
+    var isBlackAndWhiteFilm: Bool { films.first { $0.stock == controls.film }?.channelModel == .blackAndWhite }
+    var isBlackAndWhitePaper: Bool { papers.first { $0.stock == controls.paper }?.channelModel == .blackAndWhite }
+    /// The times a stock can be developed for, if it has a choice of them, with its standard one
+    /// and the one `minutes` asks for (``Engine/developmentTimes(of:asking:)``).
+    func developmentTimes(of stock: String, asking minutes: Double?) -> (measured: [Double], standard: Double, developed: Double)? {
+        engine?.developmentTimes(of: stock, asking: minutes)
     }
     /// The exposure's range (``Controls/exposureRange(readings:)``).
     var exposureRange: ClosedRange<Double> {
         Controls.exposureRange(readings: photo?.metering)
     }
-    /// The marks the exposure is on: those whose reading for this photo rounds to it.
-    var marksAtExposure: [MeteringMark] {
-        guard let photo else { return [] }
-        let exposure = exposureEV
-        return MeteringMark.allCases.filter { mark in
-            photo.metering.ev[mark.rawValue].map { abs($0 - exposure) < 0.05 } ?? false
-        }
-    }
-    /// While the Exposure slider is held: the canvas then tints the region the mark it's on meters.
+    /// While the Exposure strip is held: the trackpad then clicks as it passes a mark's dot.
     var isAdjustingExposure = false
+    /// The marks of the dot under the pointer, under the Exposure strip: the canvas then tints the
+    /// regions they meter.
+    var hoveredMarks: [MeteringMark] = []
     /// While a Burn slider is held: the canvas then shows what burns (``burnMask``).
     var isAdjustingBurn = false {
         didSet {
@@ -154,14 +171,12 @@ final class PhotoModel {
                 beginChange()
             } else {
                 endChange()
-                if awaitsRelease {
-                    render(from: .reduced)
+                if case .awaitingRelease(let start) = renderState {
+                    render(from: start)
                 }
             }
         }
     }
-    /// The preview is on screen, and the blurs and grain wait for the slider to be let go.
-    private var awaitsRelease = false
     /// Display-sized rendering of the last simulation.
     private(set) var displayImage: CGImage?
     /// The Print tab's tone graph and the controls it was made for, with each preview.
@@ -173,9 +188,14 @@ final class PhotoModel {
     /// still rendering at the old size.
     var canvasLongSide = 0 {
         didSet {
-            let rendersReduced = isRendering && !isRenderingFullResolution
-            if canvasLongSide != oldValue && (awaitsFullResolution || rendersReduced) {
+            guard canvasLongSide != oldValue else { return }
+            switch renderState {
+            case .awaitingZoom, .rendering(wholePhoto: false):
                 render(from: .resized)
+            // Not during the wait after a resize either: it isn't started again, and the render
+            // takes the size the canvas has when it ends.
+            case .idle, .previewing, .awaitingRelease, .awaitingStillCanvas, .rendering(wholePhoto: true):
+                break
             }
         }
     }
@@ -185,18 +205,15 @@ final class PhotoModel {
     /// on an M1 Pro.
     var wantsFullResolution = false {
         didSet {
-            if wantsFullResolution && awaitsFullResolution {
+            if wantsFullResolution && renderState == .awaitingZoom {
                 render(from: .full)
             }
         }
     }
-    /// The reduced render is on screen and the controls haven't changed since.
-    private var awaitsFullResolution = false
-    /// A preview is rendering: a change meanwhile waits for it to show, then renders.
-    private var isPreviewing = false
     private(set) var isLoading = false
     /// A render with the blurs and grain is running. Not a preview: at each step of a slider,
-    /// "Rendering…" would flicker under the window's title, laying out the toolbar each time.
+    /// "Rendering…" would flicker under the window's title, laying out the toolbar each time. Both
+    /// are set from ``renderState``, and only when their own value changes.
     private(set) var isRendering = false
     private(set) var isRenderingFullResolution = false
     /// What saving is doing, while it runs.
@@ -238,8 +255,15 @@ final class PhotoModel {
     }()
     private var renderScheduled = false
     private var saveTask: Task<Void, Never>?
+    /// Where the settings the app quit with and each film's saved defaults are kept: the app's own
+    /// defaults, or a suite of the tests' own.
+    private let defaults: UserDefaults
+    /// Whether an opened photo goes to ``recentPhotos``: the tests' photos don't.
+    private let addsToRecentPhotos: Bool
 
-    init() {
+    init(defaults: UserDefaults = .standard, addsToRecentPhotos: Bool = true) {
+        self.defaults = defaults
+        self.addsToRecentPhotos = addsToRecentPhotos
         let making = Task.detached(priority: .userInitiated) { try Engine() }
         makingEngine = making
         Task {
@@ -289,8 +313,9 @@ final class PhotoModel {
     /// a moment), and one the engine is already opening shows until the later one replaces it.
     /// "Opening…" stays until the newest is done. An opened photo goes to the top of
     /// ``recentPhotos``.
-    func open(_ url: URL, controls photoControls: Controls? = nil, placeholder: CGImage? = nil,
+    func open(_ url: URL, controls photoControls: Controls? = nil, exposure savedExposure: ProjectExposure = .asShot, placeholder: CGImage? = nil,
               preloading neighbours: [URL] = []) {
+        cancelCropping()
         // Files from the Open panel and Open Recent are security-scoped; dropped files and those
         // sent by Finder or the Dock are already accessible.
         let scoped = url.startAccessingSecurityScopedResource()
@@ -304,7 +329,6 @@ final class PhotoModel {
             displayImage = placeholder
         }
         // Read before the neighbours are dropped, so stepping back and forth reuses them.
-        let preloaded = decodedPhotos[url] != nil
         let decoding = decodedPhotos[url] ?? Self.decoding(url)
         // This photo's too, so stepping back to it doesn't read it again.
         decodedPhotos = decodedPhotos.filter { neighbours.contains($0.key) || $0.key == url }
@@ -316,7 +340,6 @@ final class PhotoModel {
                     isLoading = false
                 }
             }
-            let start = ContinuousClock.now
             do {
                 let engine = try await makingEngine.value
                 let (image, metadata) = try await decoding.value
@@ -335,25 +358,29 @@ final class PhotoModel {
                     throw error
                 }
                 self.metadata = metadata
-                // The photo's own settings, if the library has them (or what an unedited one starts
-                // with); otherwise the last ones carry over. Undo stays with the photo it was done on.
+                // Every photo opens as shot, with nothing to undo: the last photo's changes were its
+                // own, and Undo would bring its exposure back with them.
                 undoManager?.removeAllActions()
-                if let photoControls, knowsStocks(of: photoControls) {
-                    undoManager?.disableUndoRegistration()
-                    isApplyingPhotoControls = true
-                    controls = checked(photoControls)
-                    isApplyingPhotoControls = false
-                    undoManager?.enableUndoRegistration()
-                }
+                undoManager?.disableUndoRegistration()
+                isApplyingPhotoControls = true
+                edit = Edit(controls: photoControls.flatMap { knowsStocks(of: $0) ? checked($0) : nil } ?? controls.unframed, exposureEV: savedExposure.stops(in: opened.metering))
+                isApplyingPhotoControls = false
+                undoManager?.enableUndoRegistration()
+                framingsStarted += 1
+                isCropping = false
+                isLeavingCropMode = false
+                askedFraming = .whole
                 photo = Photo(url: url, name: url.lastPathComponent, width: opened.width, height: opened.height,
                               previewWidth: opened.previewWidth, previewHeight: opened.previewHeight,
-                              metering: opened.metering, meteringOverlays: opened.meteringOverlays)
-                let elapsed = (ContinuousClock.now - start).formatted(.units(allowed: [.milliseconds]))
-                note("Opened \(url.lastPathComponent) (\(opened.width) × \(opened.height)) in \(elapsed)\(preloaded ? ", preloaded" : "")")
-                NSDocumentController.shared.noteNewRecentDocumentURL(url)
-                recentPhotos = NSDocumentController.shared.recentDocumentURLs
+                              metering: opened.metering, meteringOverlays: opened.meteringOverlays,
+                              wholeWidth: opened.width, wholeHeight: opened.height)
+                note("Opened \(url.lastPathComponent) (\(opened.width) × \(opened.height))")
+                if addsToRecentPhotos {
+                    NSDocumentController.shared.noteNewRecentDocumentURL(url)
+                    recentPhotos = NSDocumentController.shared.recentDocumentURLs
+                }
+                applyStoredFrame()
                 preload(neighbours)
-                // After the next photo, so stepping on quickly doesn't wait on reading this one again.
                 loadOriginal(of: url, after: neighbours.first.flatMap { decodedPhotos[$0] })
             } catch {
                 // Read again next time: the drive may be back.
@@ -406,7 +433,8 @@ final class PhotoModel {
             do {
                 let image = try await Task.detached(priority: .utility) { try Self.decodeOriginal(contentsOf: url) }.value
                 if photo?.id == id {
-                    original = image
+                    wholeOriginal = image
+                    updateOriginal()
                 }
             } catch {
                 fail("Could not read the original of \(url.lastPathComponent)", error)
@@ -434,6 +462,472 @@ final class PhotoModel {
         fail("Couldn't open the file", error, alert: true)
     }
 
+    /// Frames ``original`` from ``wholeOriginal`` as the photo is framed: away from the main actor, as
+    /// it's a render of the photo's size. Meanwhile there's none to show.
+    private func updateOriginal() {
+        guard let whole = wholeOriginal, let photo, photo.framing != .whole else {
+            original = wholeOriginal
+            return
+        }
+        original = nil
+        let (id, framing, size) = (photo.id, photo.framing, photo.wholeBounds.size)
+        Task {
+            let framed = await Task.detached(priority: .userInitiated) { Self.framed(whole, as: framing, of: size) }.value
+            guard self.photo?.id == id, self.photo?.framing == framing, wholeOriginal === whole else { return }
+            original = framed ?? whole
+        }
+    }
+
+    /// `image`, all of a photo of `size` in the engine's pixels, framed as `framing` has it: scaled
+    /// to `size` first, as a RAW file's size as ImageIO decodes it can differ from Core Image's.
+    nonisolated private static func framed(_ image: CGImage, as framing: Framing, of size: CGSize) -> CGImage? {
+        let bounds = CGRect(origin: .zero, size: framing.turned(size))
+        let region = framing.crop ?? bounds
+        let scaled = CIImage(cgImage: image).transformed(by: CGAffineTransform(scaleX: size.width / CGFloat(image.width),
+                                                                                  y: size.height / CGFloat(image.height)))
+        let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        // Core Image measures up.
+        return imageContext.createCGImage(framing.applied(to: scaled, size: size),
+                                          from: CGRect(x: region.minX, y: bounds.height - region.maxY,
+                                                       width: region.width, height: region.height),
+                                          format: image.bitsPerComponent > 8 ? .RGBAh : .RGBA8, colorSpace: space)
+    }
+
+    /// Frames the original and the last render while the engine frames the photo.
+    nonisolated private static let imageContext = CIContext()
+
+    // MARK: Cropping
+
+    /// Crop mode: the canvas shows all of the original, turned as marked, with the part to keep
+    /// marked on it (``markedFraming``), and the settings wait. ``endCropping()`` keeps that and
+    /// ``cancelCropping()`` leaves the photo as it was.
+    ///
+    /// The original, not the film: grain is the frame's, so a render of all of the photo, zoomed
+    /// into, shows the grain larger than the crop will have it.
+    private(set) var isCropping = false
+    /// Crop mode is ending with the crop kept, once the engine has it: the frame stays as it was
+    /// marked until the cropped photo is there to show in its place.
+    private(set) var isLeavingCropMode = false
+    /// What crop mode marks: the turns, the straightening and the part to keep, which is never nil
+    /// there.
+    private(set) var markedFraming = Framing.whole
+    /// A straightening tape is being dragged or scrolled: the frame shows a fine grid.
+    private(set) var isStraightening = false
+    /// The angles that level the horizon Vision found in the open photo, for each quarter turn it
+    /// was looked for in (``findHorizon()``).
+    private(set) var horizons: [Int: Double] = [:]
+    /// The quarter turns of the open photo Vision has looked, or is looking, for the horizon in.
+    @ObservationIgnored private var horizonsLookedFor: Set<Int> = []
+    /// What was marked before the photo was straightened: each angle is set from it, so the frame
+    /// grows back as the photo turns back, however it's turned there. None once the frame is moved
+    /// or resized, till the photo's straightened again.
+    @ObservationIgnored private var markedBeforeStraightening: Framing?
+    /// The frame is where the user put it: moved or resized on the canvas, or the photo's crop as
+    /// crop mode began. Until then a shape takes the most of the photo it can.
+    @ObservationIgnored private var frameIsSet = false
+    /// The part marked to keep while cropping, in the pixels of the photo turned as marked, from the
+    /// top left of all of it turned (``cropBounds``): what the canvas's handles move.
+    var cropSelection: CGRect {
+        get { markedFraming.crop ?? .zero }
+        // By the canvas, as the frame is moved or resized: not one held where it is, as at the
+        // photo's edge, where a drag still makes it a fraction of a pixel another.
+        set {
+            let marked = cropSelection
+            guard [newValue.minX - marked.minX, newValue.minY - marked.minY, newValue.width - marked.width,
+                   newValue.height - marked.height].contains(where: { abs($0) >= 0.1 }) else { return }
+            markedFraming.crop = newValue
+            frameIsSet = true
+            markedBeforeStraightening = nil
+        }
+    }
+    /// All of the photo turned as marked: what the part marked is measured in.
+    var cropBounds: CGRect {
+        guard let photo else { return .zero }
+        return CGRect(origin: .zero, size: markedFraming.turned(photo.wholeBounds.size))
+    }
+    /// All of the photo turned and straightened as marked: the part marked keeps inside it.
+    var straightenedPhoto: StraightenedPhoto {
+        StraightenedPhoto(size: cropBounds.size, angle: markedFraming.angle)
+    }
+    /// The shape the part marked keeps to, and whether 3:2 and 4:5 stand upright rather than lie on
+    /// their side.
+    private(set) var cropShape = CropShape.asShot
+    private(set) var cropShapeIsUpright = false
+    /// The width and height typed for Custom, as the frame stands: nil keeps it to any shape.
+    private(set) var typedCropRatio: CGSize?
+    /// Width over height the part marked keeps to: nil for any.
+    var cropRatio: CGFloat? {
+        cropShape.ratio(upright: cropShapeIsUpright, typed: typedCropRatio, in: cropBounds.size)
+    }
+    /// The shape of the crop last kept: crop mode starts at it, for cropping a series of photos
+    /// alike, while the app is open. As Shot until one's kept.
+    @ObservationIgnored private var keptCropShape = (shape: CropShape.asShot, isUpright: false, typed: CGSize?.none)
+    /// The photo's framing as crop mode began: what Cancel goes back to, and Undo once it's kept.
+    @ObservationIgnored private var framingBeforeCropping = Framing.whole
+    /// The framing last asked of the engine for the open photo, which ``photo`` has once it's made.
+    @ObservationIgnored private var askedFraming = Framing.whole
+    /// How many framings have been asked of the engine: the newest one's photo is the one that shows.
+    @ObservationIgnored private var framingsStarted = 0
+
+    /// Once the original, which crop mode shows, has loaded. Not while a photo opens, which the
+    /// engine would crop in place of this one, or one saves.
+    var canCrop: Bool { photo != nil && wholeOriginal != nil && engine != nil && !isLoading && savePhase == nil }
+
+    /// In crop mode until the crop is being kept; otherwise as the photo can be framed.
+    var canTurn: Bool {
+        isCropping ? !isLeavingCropMode : photo != nil && engine != nil && !isLoading && savePhase == nil
+    }
+
+    /// Starts crop mode, on all of the original: a cropped photo shows whole, with its crop marked.
+    /// It starts at the shape last kept, unless the photo is cropped to another.
+    func beginCropping() {
+        guard canCrop, !isCropping, let photo else { return }
+        isCropping = true
+        showsOriginal = false
+        endStraightening()
+        markedBeforeStraightening = nil
+        framingBeforeCropping = photo.framing
+        markedFraming = photo.framing
+        markedFraming.crop = photo.framing.crop ?? cropBounds
+        frameIsSet = photo.framing.crop != nil
+        let kept = keptCropShape
+        let keptRatio = kept.shape.ratio(upright: kept.isUpright, typed: kept.typed, in: cropBounds.size)
+        let isKeptShape = keptRatio.map { abs(cropSelection.width - cropSelection.height * $0) <= 1 } ?? true
+        if photo.framing.crop == nil || isKeptShape {
+            setCropShape(kept.shape, upright: kept.isUpright, typed: kept.typed)
+        } else {
+            setCropShape(.custom, upright: false, typed: nil)
+        }
+        findHorizon()
+    }
+
+    /// Keeps the part marked to `shape`, standing as the part marked does. Custom keeps it to any
+    /// shape, until a ratio is typed for it.
+    func chooseCropShape(_ shape: CropShape) {
+        setCropShape(shape, upright: cropSelection.height > cropSelection.width, typed: nil)
+    }
+
+    /// Keeps the part marked to `ratio`'s width by its height as typed for Custom, so 9:16 stands
+    /// upright: the largest part of that shape in it. For nil, to any shape.
+    func typeCropRatio(_ ratio: CGSize?) {
+        setCropShape(.custom, upright: false, typed: ratio)
+    }
+
+    /// Keeps the part marked to `shape`: the largest part of that shape in what's marked, about the
+    /// same middle. Until the frame is where the user put it (``frameIsSet``), the largest in all
+    /// of the photo instead, as far as it goes in with the photo straightened as it is.
+    private func setCropShape(_ shape: CropShape, upright: Bool, typed: CGSize?) {
+        cropShape = shape
+        cropShapeIsUpright = upright
+        typedCropRatio = typed
+        guard let ratio = cropRatio else { return }
+        let marked = frameIsSet ? cropSelection : cropBounds
+        let width = min(marked.width, marked.height * ratio)
+        let shaped = CGRect(x: marked.midX - width / 2, y: marked.midY - width / ratio / 2,
+                            width: width, height: width / ratio)
+        guard !frameIsSet else {
+            markedFraming.crop = shaped
+            markedBeforeStraightening = nil
+            return
+        }
+        // Angles are set from this frame now, on the photo unstraightened.
+        let unstraightened = Framing(quarterTurns: markedFraming.quarterTurns, crop: shaped)
+        markedBeforeStraightening = unstraightened
+        straighten(unstraightened, to: markedFraming.angle)
+    }
+
+    /// Turns the photo a quarter to the left, or for −1 to the right. In crop mode the part marked
+    /// turns with it; otherwise the photo turns at once, one step to undo.
+    func turn(left quarters: Int) {
+        guard canTurn, let photo else { return }
+        if isCropping {
+            markedFraming = markedFraming.turned(left: quarters, in: photo.wholeBounds.size)
+            markedBeforeStraightening = markedBeforeStraightening?.turned(left: quarters, in: photo.wholeBounds.size)
+            if !quarters.isMultiple(of: 2) {
+                cropShapeIsUpright.toggle()
+                // 16:9 typed is 9:16 turned.
+                typedCropRatio = typedCropRatio.map { CGSize(width: $0.height, height: $0.width) }
+            }
+            findHorizon()
+        } else {
+            // From the framing asked for last, so turns made faster than the engine all count.
+            setFraming(askedFraming.turned(left: quarters, in: photo.wholeBounds.size), from: askedFraming,
+                       named: "Rotate")
+        }
+    }
+
+    /// A drag or scroll of a tape begins: the frame shows a fine grid. It takes over from a turn to
+    /// the horizon under way.
+    func beginStraightening() {
+        guard isCropping else { return }
+        horizonTurn?.cancel()
+        horizonTurn = nil
+        isStraightening = true
+    }
+
+    func endStraightening() {
+        isStraightening = false
+    }
+
+    /// Straightens the photo `angle` degrees to the right, to a tenth, from what was marked before
+    /// it was straightened (``markedBeforeStraightening``), or else from what's marked: back at an
+    /// angle, the frame is as it was there.
+    func straighten(to angle: Double) {
+        guard isCropping, !isLeavingCropMode else { return }
+        let start = markedBeforeStraightening ?? markedFraming
+        markedBeforeStraightening = start
+        straighten(start, to: min(max((angle * 10).rounded() / 10, -45), 45))
+    }
+
+    /// Marks `start`'s frame with the photo straightened to `angle`: the frame keeps the same part
+    /// of the photo in its middle and its shape, made smaller where it would reach past the photo's
+    /// edge.
+    private func straighten(_ start: Framing, to angle: Double) {
+        guard let crop = start.crop else { return }
+        let size = cropBounds.size
+        let middle = StraightenedPhoto(size: size, angle: angle)
+            .straightened(StraightenedPhoto(size: size, angle: start.angle).unstraightened(CGPoint(x: crop.midX, y: crop.midY)))
+        markedFraming.angle = angle
+        markedFraming.crop = straightenedPhoto.fitted(CGRect(x: middle.x - crop.width / 2, y: middle.y - crop.height / 2,
+                                                             width: crop.width, height: crop.height))
+    }
+
+    /// The angle, to a tenth, that levels the horizon Vision found in the photo turned as marked: nil
+    /// while it looks, or where it found none.
+    var horizonAngle: Double? { horizons[markedFraming.quarterTurns] }
+
+    /// Straightens the photo by its horizon (``horizonAngle``), as a click on its dot on the tapes:
+    /// turning it there over half a second as a quick drag of a tape would, so the frame, the tapes,
+    /// the fine grid and the trackpad's clicks go with it. At once with Reduce Motion. A drag or
+    /// scroll of a tape takes over from it.
+    func straightenByHorizon() {
+        guard isCropping, !isLeavingCropMode, let target = horizonAngle else { return }
+        endStraightening()
+        let start = markedFraming.angle
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, abs(target - start) >= 0.1 else {
+            straighten(to: target)
+            return
+        }
+        beginStraightening()
+        horizonTurn = Task {
+            let clock = ContinuousClock()
+            let began = clock.now
+            var done = 0.0
+            while done < 1, !Task.isCancelled, isCropping, !isLeavingCropMode {
+                done = min(1, (clock.now - began) / .milliseconds(500))
+                // Easing in and out.
+                straighten(to: start + (target - start) * done * done * (3 - 2 * done))
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+            if !Task.isCancelled {
+                endStraightening()
+            }
+        }
+    }
+
+    /// The turn to the horizon under way (``straightenByHorizon()``).
+    @ObservationIgnored private var horizonTurn: Task<Void, Never>?
+
+    /// Has Vision look for the horizon in the original turned as marked, once for each quarter turn
+    /// of the open photo, away from the main actor: in crop mode, for its dot on the tapes.
+    private func findHorizon() {
+        let turns = markedFraming.quarterTurns
+        guard isCropping, let whole = wholeOriginal, let photo, !horizonsLookedFor.contains(turns) else { return }
+        horizonsLookedFor.insert(turns)
+        Task {
+            let found: Result<Double?, any Error>
+            do {
+                found = .success(try await Self.levellingAngle(of: whole, turnedLeft: turns))
+            } catch {
+                found = .failure(error)
+            }
+            guard self.photo?.id == photo.id else { return }
+            switch found {
+            case .success(let angle?):
+                horizons[turns] = min(max((angle * 10).rounded() / 10, -45), 45)
+            case .success(nil):
+                note("Found no horizon in \(photo.name)")
+            case .failure(let error):
+                horizonsLookedFor.remove(turns)
+                fail("Couldn't look for the horizon in “\(photo.name)”", error)
+            }
+        }
+    }
+
+    /// The degrees to the right that level the horizon Vision finds in `image` turned `quarters` to
+    /// the left: nil where it finds none, as where it's level already. Vision looks at it 1024
+    /// pixels on the long side, away from the main actor.
+    @concurrent nonisolated private static func levellingAngle(of image: CGImage, turnedLeft quarters: Int) async throws -> Double? {
+        let scale = min(1, 1024 / CGFloat(max(image.width, image.height)))
+        // In whole pixels: with a fraction of one at an edge, Vision found no horizon in photos
+        // where it finds one otherwise.
+        let size = CGSize(width: (CGFloat(image.width) * scale).rounded(), height: (CGFloat(image.height) * scale).rounded())
+        let small = CIImage(cgImage: image).transformed(by: CGAffineTransform(scaleX: size.width / CGFloat(image.width),
+                                                                                y: size.height / CGFloat(image.height)))
+        let turned = Framing(quarterTurns: quarters).applied(to: small, size: size)
+        guard let horizon = try await DetectHorizonRequest().perform(on: turned) else { return nil }
+        // Vision's angle turns the photo anticlockwise to level it: a photo turned 2° clockwise
+        // reads +2°.
+        return -horizon.angle.converted(to: .degrees).value
+    }
+
+    /// Something to reset: the photo is framed, or what's marked isn't all of it.
+    var canResetCrop: Bool {
+        guard isCropping, !isLeavingCropMode else { return false }
+        return framingBeforeCropping != .whole || framingToKeep != .whole
+    }
+
+    /// Ends crop mode with all of the photo kept, unturned: one step to undo, as ``endCropping()``.
+    /// The frame stays as marked until the photo shows, so Done doesn't start to grow out of Crop
+    /// meanwhile.
+    func resetCrop() {
+        guard canResetCrop else { return }
+        setFraming(.whole, from: framingBeforeCropping, named: "Crop")
+    }
+
+    /// What's marked differs from the framing as crop mode began: ``endCropping()`` would change it.
+    var hasCropChanges: Bool {
+        isCropping && framingToKeep != framingBeforeCropping
+    }
+
+    /// Ends crop mode, framing the photo as marked, in whole pixels: one step to undo. A crop of a
+    /// new shape is the one the next starts at.
+    func endCropping() {
+        guard isCropping, !isLeavingCropMode else { return }
+        if hasCropChanges {
+            keptCropShape = (cropShape, cropShapeIsUpright, typedCropRatio)
+        }
+        setFraming(framingToKeep, from: framingBeforeCropping, named: "Crop")
+    }
+
+    /// ``markedFraming`` with the part marked in whole pixels: no crop for all of the photo.
+    private var framingToKeep: Framing {
+        let bounds = cropBounds
+        // The size before the place, so a square stays one.
+        let size = CGSize(width: max(1, cropSelection.width.rounded()), height: max(1, cropSelection.height.rounded()))
+        var framing = markedFraming
+        // Straightened, the photo reaches past where it lies unstraightened, and isn't all kept: in
+        // whole pixels inside it, a pixel smaller where rounding would take a corner past its edge.
+        // Kept past it, the frame marked in crop mode again would have no room to move.
+        guard framing.angle == 0 else {
+            let photo = straightenedPhoto
+            var (inside, kept) = (size, CGRect.zero)
+            for _ in 0..<4 {
+                let placed = photo.fitted(CGRect(x: cropSelection.midX - inside.width / 2, y: cropSelection.midY - inside.height / 2,
+                                                 width: inside.width, height: inside.height))
+                kept = CGRect(origin: CGPoint(x: placed.minX.rounded(), y: placed.minY.rounded()), size: inside)
+                if photo.contains(kept) {
+                    break
+                }
+                inside = CGSize(width: max(1, inside.width - 1), height: max(1, inside.height - 1))
+            }
+            framing.crop = kept
+            return framing
+        }
+        let origin = CGPoint(x: min(max(0, cropSelection.minX.rounded()), bounds.width - size.width),
+                             y: min(max(0, cropSelection.minY.rounded()), bounds.height - size.height))
+        let kept = CGRect(origin: origin, size: size).intersection(bounds)
+        framing.crop = kept == bounds ? nil : kept
+        return framing
+    }
+
+    /// Ends crop mode with the photo framed as it was before: not once the crop is being kept.
+    func cancelCropping() {
+        guard isCropping, !isLeavingCropMode else { return }
+        isCropping = false
+    }
+
+    /// Frames the photo as `framing` has it, which Undo sets back to `previous`: a step named `name`.
+    private func setFraming(_ framing: Framing, from previous: Framing, named name: String) {
+        if framing != previous, let undoManager {
+            undoManager.registerUndo(withTarget: self) { model in
+                // Not while a photo opens: the engine would frame that one. The step is spent, and
+                // the photo that opens empties Undo. Undone in crop mode, the mode ends: the crop
+                // it was marking is gone.
+                guard !model.isLoading else { return }
+                model.setFraming(previous, from: framing, named: name)
+            }
+            undoManager.setActionName(name)
+        }
+        if let photo {
+            isApplyingPhotoControls = true
+            undoManager?.disableUndoRegistration()
+            controls.store(frame: framing, size: photo.wholeBounds.size)
+            undoManager?.enableUndoRegistration()
+            isApplyingPhotoControls = false
+            onControlsChanged?(photo.url, controls, exposureEV)
+        }
+        applyFraming(framing)
+    }
+
+    /// Has the engine frame the photo as `framing` has it, and shows the result: metered again, at
+    /// the exposure it had. The newest of several asked for is the one that shows. Crop mode ends
+    /// with it.
+    private func applyFraming(_ framing: Framing) {
+        guard let engine, let photo, framing != askedFraming else {
+            isCropping = false
+            return
+        }
+        askedFraming = framing
+        framingsStarted += 1
+        let generation = framingsStarted
+        isLeavingCropMode = isCropping
+        // The engine frames once it's done rendering: stop that.
+        stopRendering()
+        stripTask?.cancel()
+        stripTask = nil
+        stopPreloading()
+        Task {
+            do {
+                let (opened, time) = try await EngineTime.measure(on: engine) { try $0.frame(framing) }
+                // A framing asked for since shows instead.
+                guard generation == framingsStarted else { return }
+                isCropping = false
+                isLeavingCropMode = false
+                // As does another photo.
+                guard let shown = self.photo, shown.id == photo.id else { return }
+                // Until its first render, the canvas shows the last one framed the same way: cut and
+                // turned from it where it shows all of that, else nothing.
+                displayImage = displayImage.flatMap { Self.cut($0, framed: shown.framing, to: framing,
+                                                               of: shown.wholeBounds.size) }
+                self.photo = Photo(id: shown.id, url: shown.url, name: shown.name, width: opened.width, height: opened.height,
+                                   previewWidth: opened.previewWidth, previewHeight: opened.previewHeight,
+                                   metering: opened.metering, meteringOverlays: opened.meteringOverlays,
+                                   wholeWidth: shown.wholeWidth, wholeHeight: shown.wholeHeight, framing: framing)
+                let what = framing == .whole ? "Showed all of" : framing.crop == nil ? "Turned" : "Cropped"
+                note("\(what) \(shown.name) (\(opened.width) × \(opened.height)) \(time.formatted())")
+            } catch {
+                guard generation == framingsStarted else { return }
+                isCropping = false
+                isLeavingCropMode = false
+                guard self.photo?.id == photo.id else { return }
+                // The engine keeps the photo as it was: its renders, stopped above, start again.
+                askedFraming = self.photo?.framing ?? .whole
+                scheduleRender()
+                fail("Couldn't crop “\(photo.name)”", error, alert: true)
+            }
+        }
+    }
+
+    /// `display`, a render of a photo of `size` framed `shown`, cut and turned to show it framed
+    /// `framing`: nil where it doesn't show all of that, or it's straightened otherwise.
+    nonisolated private static func cut(_ display: CGImage, framed shown: Framing, to framing: Framing,
+                                        of size: CGSize) -> CGImage? {
+        guard framing.angle == shown.angle else { return nil }
+        let quarters = framing.quarterTurns - shown.quarterTurns
+        // What's to show, where the render lies.
+        let wanted = framing.turned(left: -quarters, in: size)
+        let kept = wanted.crop ?? CGRect(origin: .zero, size: wanted.turned(size))
+        let rendered = shown.crop ?? CGRect(origin: .zero, size: shown.turned(size))
+        guard rendered.contains(kept) else { return nil }
+        let scale = CGAffineTransform(scaleX: CGFloat(display.width) / rendered.width,
+                                      y: CGFloat(display.height) / rendered.height)
+        guard let part = display.cropping(to: kept.offsetBy(dx: -rendered.minX, dy: -rendered.minY)
+                                              .applying(scale).integral) else { return nil }
+        return quarters.isMultiple(of: 4) ? part : framed(part, as: Framing(quarterTurns: quarters),
+                                                          of: CGSize(width: part.width, height: part.height))
+    }
+
     // MARK: Rendering
 
     /// How long the canvas's size stays still before the photo renders at it: a window being
@@ -450,10 +944,47 @@ final class PhotoModel {
         }
     }
 
-    /// Where a render starts: a change to the controls at the quick preview, a slider let go at the
-    /// reduced render, a new canvas size there once it has been still for `resizeDelay`,
-    /// ``wantsFullResolution`` at the whole photo.
-    private enum RenderStart { case preview, reduced, resized, full }
+    /// Where a render starts: a change to the controls at the quick preview; a slider let go at the
+    /// reduced render, or past it if it let go over a kept one (`kept`); a new canvas size at the
+    /// reduced render once it has been still for `resizeDelay`; ``wantsFullResolution`` at the
+    /// whole photo.
+    private enum RenderStart { case preview, reduced, kept, resized, full }
+
+    /// What the render is doing: one situation at a time.
+    private enum RenderState: Equatable {
+        /// Nothing renders, and nothing waits to.
+        case idle
+        /// A preview is rendering: a change meanwhile waits for it to show, then renders.
+        case previewing
+        /// The preview or a kept render is on screen, and the blurs and grain wait for the slider to
+        /// be let go: where the render carries on from then.
+        case awaitingRelease(RenderStart)
+        /// A new canvas size renders once ``resizeDelay`` has passed.
+        case awaitingStillCanvas
+        /// A render with the blurs and grain is running: at screen size, or of the whole photo.
+        case rendering(wholePhoto: Bool)
+        /// The screen-size render is on screen and the controls haven't changed since: the whole
+        /// photo waits for a zoom.
+        case awaitingZoom
+    }
+
+    /// What the render is doing. Not observed, as a preview changes it at each step of a slider: the
+    /// views read ``isRendering`` and ``isRenderingFullResolution``, set here only when their own
+    /// value changes.
+    @ObservationIgnored private var renderState = RenderState.idle {
+        didSet {
+            var (rendering, wholePhoto) = (false, false)
+            if case .rendering(let whole) = renderState {
+                (rendering, wholePhoto) = (true, whole)
+            }
+            if isRendering != rendering {
+                isRendering = rendering
+            }
+            if isRenderingFullResolution != wholePhoto {
+                isRenderingFullResolution = wholePhoto
+            }
+        }
+    }
 
     /// Renders the preview, then with the blurs and grain the preview leaves out, once the slider
     /// is let go if one is held (``isAdjusting``): at the size the canvas shows the photo, and the
@@ -463,7 +994,7 @@ final class PhotoModel {
     private func render(from start: RenderStart = .preview) {
         // A preview in flight shows, then renders the newest controls: cancelling it at each step
         // of a slider would leave none on screen until the slider pauses.
-        guard start != .preview || !isPreviewing else { return }
+        guard start != .preview || renderState != .previewing else { return }
         stopRendering()
         if start == .preview {
             stripTask?.cancel()
@@ -473,27 +1004,35 @@ final class PhotoModel {
             displayImage = nil
             return
         }
-        isRendering = start == .reduced || start == .full
-        isPreviewing = start == .preview
+        renderState = switch start {
+        case .preview: .previewing
+        // "Rendering…" from here on; the whole photo's says so once it starts.
+        case .reduced, .full: .rendering(wholePhoto: false)
+        case .resized: .awaitingStillCanvas
+        // The kept render is on screen: what follows it is known once the render starts.
+        case .kept: .idle
+        }
         renderTask = Task {
-            var controls = self.controls.unframed
+            var edit = self.edit
             do {
                 // Whether a kept finished render is on screen.
-                var isFinished = false
+                var isFinished = start == .kept
                 if start == .preview {
                     repeat {
-                        controls = self.controls.unframed
-                        isFinished = showKept(controls, photo: photo)
+                        edit = self.edit
+                        isFinished = showKept(edit, photo: photo)
                         if !isFinished {
-                            try await show(controls: controls, mode: .preview, engine: engine, photo: photo)
+                            try await show(edit, mode: .preview, engine: engine, photo: photo)
                         }
                         // With each preview, so the graph follows a slider or its own handles as
                         // they move.
-                        toneGraph = (try await engine.toneGraph(controls: controls), controls)
-                    } while controls != self.controls.unframed
-                    isPreviewing = false
-                    if isAdjusting && !isFinished {
-                        awaitsRelease = true
+                        toneGraph = (try await engine.toneGraph(controls: edit.controls, exposureEV: edit.exposureEV),
+                                     edit.controls)
+                    } while edit != self.edit
+                    // A kept render too: what follows it (the whole photo zoomed in, 0.5–0.9 s at
+                    // 24 MP, or the strips) would hold up the slider's next preview.
+                    if isAdjusting {
+                        renderState = .awaitingRelease(isFinished ? .kept : .reduced)
                         return
                     }
                 }
@@ -504,36 +1043,30 @@ final class PhotoModel {
                 let longSide = reducedLongSide(of: photo)
                 let reduces = start != .full && longSide < max(photo.width, photo.height)
                 if reduces && !isFinished {
-                    isRendering = true
-                    try await show(controls: controls, mode: .reduced(longSide: longSide), engine: engine, photo: photo)
+                    renderState = .rendering(wholePhoto: false)
+                    try await show(edit, mode: .reduced(longSide: longSide), engine: engine, photo: photo)
                 }
                 if reduces && !wantsFullResolution {
-                    awaitsFullResolution = true
+                    renderState = .awaitingZoom
                 } else {
-                    isRendering = true
-                    isRenderingFullResolution = true
-                    try await show(controls: controls, mode: .full, engine: engine, photo: photo)
+                    renderState = .rendering(wholePhoto: true)
+                    try await show(edit, mode: .full, engine: engine, photo: photo)
+                    renderState = .idle
                 }
-                renderStrips(photo: photo, engine: engine)
+                renderStrips(engine: engine)
             } catch {
                 guard !Task.isCancelled else { return }
                 fail("Could not render", error)
+                renderState = .idle
             }
-            isPreviewing = false
-            isRendering = false
-            isRenderingFullResolution = false
         }
     }
 
-    /// Stops the render under way, and what waits on one: a slider's release, or zooming in for the
-    /// whole photo.
+    /// Stops the render under way, and what waits on one: a slider's release, a new canvas size's
+    /// wait, or zooming in for the whole photo.
     private func stopRendering() {
         renderTask?.cancel()
-        isPreviewing = false
-        isRendering = false
-        isRenderingFullResolution = false
-        awaitsFullResolution = false
-        awaitsRelease = false
+        renderState = .idle
     }
 
     /// The long side renders are reduced to: the canvas's (the preview's before it has a size).
@@ -541,10 +1074,10 @@ final class PhotoModel {
         canvasLongSide > 0 ? canvasLongSide : max(photo.previewWidth, photo.previewHeight)
     }
 
-    /// Puts the kept finished render of `controls` on screen, if there is one.
-    private func showKept(_ controls: Controls, photo: Photo) -> Bool {
+    /// Puts the kept finished render of `edit` on screen, if there is one.
+    private func showKept(_ edit: Edit, photo: Photo) -> Bool {
         let longSide = reducedLongSide(of: photo)
-        guard let image = finishedRenders.object(forKey: RenderKey(controls: controls, longSide: longSide)) else {
+        guard let image = finishedRenders.object(forKey: RenderKey(edit: edit, longSide: longSide)) else {
             return false
         }
         displayImage = image
@@ -554,22 +1087,21 @@ final class PhotoModel {
     }
 
     /// Renders the photo and puts it on screen, unless a newer change has made it stale.
-    private func show(controls: Controls, mode: RenderMode, engine: Engine, photo: Photo) async throws {
-        let start = ContinuousClock.now
-        let display = try await engine.display(controls: controls, mode: mode)
+    private func show(_ edit: Edit, mode: RenderMode, engine: Engine, photo: Photo) async throws {
+        let (display, time) = try await EngineTime.measure(on: engine) {
+            try $0.display(controls: edit.controls, exposureEV: edit.exposureEV, mode: mode)
+        }
         try Task.checkCancellation()
         displayImage = display
         shownMode = mode
         if mode == .preview && isAdjustingBurn {
-            burnMask = try await engine.burnMask(controls: controls)
+            burnMask = try await engine.burnMask(controls: edit.controls, exposureEV: edit.exposureEV)
         }
         if case .reduced(let longSide) = mode {
-            finishedRenders.setObject(display, forKey: RenderKey(controls: controls, longSide: longSide),
+            finishedRenders.setObject(display, forKey: RenderKey(edit: edit, longSide: longSide),
                                       cost: display.bytesPerRow * display.height)
-            lastFinishedRender = display
-            onFinishedRender?(photo.url, self.controls.framing.apply(to: display))
+            onFinishedRender?(photo.url, display)
         }
-        let elapsed = (ContinuousClock.now - start).formatted(.units(allowed: [.milliseconds]))
         let size = mode == .full ? "\(photo.width) × \(photo.height)" : "\(display.width) × \(display.height)"
         let name = switch mode {
         case .preview: "preview"
@@ -577,17 +1109,17 @@ final class PhotoModel {
         case .reduced: "screen size"
         case .full, .export: "full resolution"
         }
-        note("Rendered \(name) (\(size)) in \(elapsed)")
+        note("Rendered \(name) (\(size)) \(time.formatted())")
     }
 
     /// Shows what burns as a Burn slider is taken hold of, before it moves (the previews it renders
-    /// then show it from ``show(controls:mode:engine:photo:)``).
+    /// then show it from ``show(_:mode:engine:photo:)``).
     private func updateBurnMask() {
         guard let engine, photo != nil else { return }
-        let controls = controls
+        let edit = edit
         Task {
             do {
-                let mask = try await engine.burnMask(controls: controls)
+                let mask = try await engine.burnMask(controls: edit.controls, exposureEV: edit.exposureEV)
                 if isAdjustingBurn {
                     burnMask = mask
                 }
@@ -599,21 +1131,21 @@ final class PhotoModel {
 
     /// What a kept render shows: `NSCache` wants an object key.
     private nonisolated final class RenderKey: NSObject {
-        let controls: Controls
+        let edit: Edit
         let longSide: Int
 
-        init(controls: Controls, longSide: Int) {
-            (self.controls, self.longSide) = (controls.unframed, longSide)
+        init(edit: Edit, longSide: Int) {
+            (self.edit, self.longSide) = (edit, longSide)
         }
 
         override func isEqual(_ object: Any?) -> Bool {
             guard let other = object as? RenderKey else { return false }
-            return controls == other.controls && longSide == other.longSide
+            return edit == other.edit && longSide == other.longSide
         }
 
         override var hash: Int {
             var hasher = Hasher()
-            hasher.combine(controls)
+            hasher.combine(edit)
             hasher.combine(longSide)
             return hasher.finalize()
         }
@@ -628,8 +1160,8 @@ final class PhotoModel {
     /// Each strip's frames, left to right. A strip whose control changes nothing the controls show
     /// (a print setting while the film shows, say) has none.
     private(set) var strips: [Controls.Strip: [CGImage]] = [:]
-    /// The controls the strips were made for.
-    @ObservationIgnored private var stripControls: Controls?
+    /// The edit the strips were made for.
+    @ObservationIgnored private var stripEdit: Edit?
     /// Makes the strips for the controls; a change to them stops it (``render(from:)``).
     @ObservationIgnored private var stripTask: Task<Void, Never>?
 
@@ -642,18 +1174,19 @@ final class PhotoModel {
         }
     }
 
-    /// Renders the strips for the controls, unless they show them or are being made for them. Each
-    /// frame is a render of its own, so a change's preview waits on one frame at most; each strip
-    /// shows once all its frames are done.
-    private func renderStrips(photo: Photo, engine: Engine) {
-        let controls = controls.unframed
-        guard controls != stripControls, stripTask == nil else { return }
+    /// Renders the strips for the edit, unless they show it or are being made for it. Each frame is
+    /// a render of its own, so a change's preview waits on one frame at most; each strip shows once
+    /// all its frames are done.
+    private func renderStrips(engine: Engine) {
+        let edit = edit
+        guard edit != stripEdit, stripTask == nil else { return }
         stripTask = Task {
-            let start = ContinuousClock.now
+            // The frames' own times and waits, added up: between frames, a change's preview may go first.
+            var time = EngineTime()
             var count = 0
             do {
                 for strip in Controls.Strip.allCases {
-                    guard strip.applies(to: controls) else {
+                    guard strip.applies(to: edit.controls, films: films) else {
                         strips[strip] = nil
                         continue
                     }
@@ -663,17 +1196,20 @@ final class PhotoModel {
                         // The value at the middle of the frame.
                         let value = span.lowerBound
                             + (Double(frame) + 0.5) / Double(Self.framesPerStrip) * (span.upperBound - span.lowerBound)
-                        frames.append(try await engine.display(
-                            controls: controls.setting(strip, to: value, readings: photo.metering), mode: .thumbnail))
+                        let framed = edit.setting(strip, to: value)
+                        let (image, frameTime) = try await EngineTime.measure(on: engine) {
+                            try $0.display(controls: framed.controls, exposureEV: framed.exposureEV, mode: .thumbnail)
+                        }
+                        frames.append(image)
+                        time += frameTime
                         try Task.checkCancellation()
                     }
                     strips[strip] = frames
                     count += frames.count
                 }
-                stripControls = controls
+                stripEdit = edit
                 stripTask = nil
-                let elapsed = (ContinuousClock.now - start).formatted(.units(allowed: [.milliseconds]))
-                note("Rendered \(count) thumbnails in \(elapsed)")
+                note("Rendered \(count) thumbnails \(time.formatted())")
             } catch {
                 guard !Task.isCancelled else { return }
                 stripTask = nil
@@ -700,21 +1236,27 @@ final class PhotoModel {
         let scale = min(1, Double(longSide) / Double(max(photo.width, photo.height)))
         // At least 1 px a side, as renders are: a canvas narrowed to a sliver fits a panorama 0 px tall.
         let bytes = max(1, Int(Double(photo.width) * scale)) * max(1, Int(Double(photo.height) * scale)) * 4
+        // At the photo's exposure, as a choice shows.
+        let exposureEV = exposureEV
         let keys = choices.prefix(finishedRenders.totalCostLimit / 2 / bytes)
-            .map { RenderKey(controls: $0, longSide: longSide) }
+            .map { RenderKey(edit: Edit(controls: $0, exposureEV: exposureEV), longSide: longSide) }
         preloadTask = Task {
-            let start = ContinuousClock.now
+            // The choices' own times and waits, added up: between choices, a preview may go first.
+            var time = EngineTime()
             var count = 0
             do {
                 for key in keys where finishedRenders.object(forKey: key) == nil {
-                    let display = try await engine.display(controls: key.controls, mode: .reduced(longSide: longSide))
+                    let edit = key.edit
+                    let (display, choiceTime) = try await EngineTime.measure(on: engine) {
+                        try $0.display(controls: edit.controls, exposureEV: edit.exposureEV, mode: .reduced(longSide: longSide))
+                    }
                     try Task.checkCancellation()
                     finishedRenders.setObject(display, forKey: key, cost: display.bytesPerRow * display.height)
+                    time += choiceTime
                     count += 1
                 }
                 if count > 0 {
-                    let elapsed = (ContinuousClock.now - start).formatted(.units(allowed: [.milliseconds]))
-                    note("Rendered \(count) choices ahead in \(elapsed)")
+                    note("Rendered \(count) choices ahead \(time.formatted())")
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -731,7 +1273,8 @@ final class PhotoModel {
 
     // MARK: Saving and cancelling
 
-    var canSave: Bool { photo != nil && engine != nil && savePhase == nil }
+    /// Not in crop mode, where the engine has all of the photo, whatever is marked to keep.
+    var canSave: Bool { photo != nil && engine != nil && savePhase == nil && !isCropping }
     var canCancel: Bool { savePhase != nil }
 
     /// Shows `panel` as a sheet on the key window (the photo's, unless the Log is in front), or on
@@ -748,6 +1291,12 @@ final class PhotoModel {
     /// Renders the photo at full resolution, encoded in Display P3, and writes it where the Save panel says:
     /// 16-bit TIFF or PNG, or JPEG, as its format menu sets the name's extension. The suggested name
     /// has the film in it, so saving can't replace a JPEG original by accident.
+    ///
+    /// An `NSSavePanel`, not SwiftUI's `fileExporter` as Save Preset and Export LUT use: the exporter
+    /// renders as its panel closes, as a `Transferable`'s export, and an export that throws stops the
+    /// app. ⌘. cancels the render by throwing, and SwiftUI then raises an exception in
+    /// `-[NSFileWrapper setPreferredFilename:]` (from `FileExportOperation.makeFirstFile`), which
+    /// aborts the app (macOS 27.2, #291).
     func save() {
         guard let photo, let engine else { return }
         let panel = NSSavePanel()
@@ -758,20 +1307,22 @@ final class PhotoModel {
         Task {
             guard let url = await destination(from: panel) else { return }
             let type = UTType(filenameExtension: url.pathExtension) ?? .jpeg
-            let (controls, metadata, record) = (controls, metadata, editRecord)
+            let (edit, metadata, record) = (edit, metadata, editRecord)
             savePhase = "Rendering \(url.lastPathComponent) at full resolution…"
             saveTask = Task {
                 defer { savePhase = nil; saveTask = nil }
-                let start = ContinuousClock.now
                 do {
-                    let image = try await Self.framed(engine.export(controls: controls, as: type), by: controls)
+                    let (image, rendering) = try await EngineTime.measure(on: engine) {
+                        try $0.export(controls: edit.controls, exposureEV: edit.exposureEV, as: type)
+                    }
                     try Task.checkCancellation()
                     savePhase = "Writing \(url.lastPathComponent)…"
+                    let writing = ContinuousClock.now
                     try await Task.detached(priority: .userInitiated) {
                         try image.write(to: url, as: type, metadata: metadata, record: record)
                     }.value
-                    let elapsed = (ContinuousClock.now - start).formatted(.units(allowed: [.seconds, .milliseconds]))
-                    note("Saved \(url.lastPathComponent) in \(elapsed)")
+                    let time = EngineTime(waited: rendering.waited, took: rendering.took + (.now - writing))
+                    note("Saved \(url.lastPathComponent) \(time.formatted([.seconds, .milliseconds]))")
                 } catch is CancellationError {
                     note("Cancelled saving \(url.lastPathComponent)")
                 } catch {
@@ -785,6 +1336,7 @@ final class PhotoModel {
     struct ExportJob {
         let url: URL
         let controls: Controls
+        let exposure: ProjectExposure
         let name: String
     }
 
@@ -793,7 +1345,7 @@ final class PhotoModel {
     /// the photo rendering. Returns how many were written.
     func exportPhotos(_ jobs: [ExportJob], to folder: URL, as type: UTType) async -> Int {
         guard let engine, savePhase == nil else { return 0 }
-        let reopen = photo.map { ($0.url, controls) }
+        let reopen = photo.map { ($0.url, controls, exposureEV) }
         stopRendering()
         stripTask?.cancel()
         stripTask = nil
@@ -812,10 +1364,13 @@ final class PhotoModel {
                     let (image, metadata) = try await Task.detached(priority: .userInitiated) {
                         (try RGBImage.decode(contentsOf: job.url), PhotoMetadata(contentsOf: job.url))
                     }.value
-                    _ = try await engine.open(image)
-                    let rendered = try await Self.framed(engine.export(controls: checked(job.controls), as: type),
-                                                         by: job.controls)
-                    let record = editRecord(for: job.controls)
+                    let opened = try await engine.open(image)
+                    let look = checked(job.controls)
+                    let exposureEV = job.exposure.stops(in: opened.metering)
+                    let frame = look.frame(for: CGSize(width: opened.width, height: opened.height))
+                    if frame != .whole { _ = try await engine.frame(frame) }
+                    let rendered = try await engine.export(controls: look, exposureEV: exposureEV, as: type)
+                    let record = editRecord(for: job.controls, exposureEV: exposureEV)
                     let destination = Self.unusedURL(in: folder, name: job.name, extension: ext)
                     try await Task.detached(priority: .userInitiated) {
                         try rendered.write(to: destination, as: type, metadata: metadata, record: record)
@@ -833,17 +1388,10 @@ final class PhotoModel {
         await task.value
         savePhase = nil
         saveTask = nil
-        if let (url, controls) = reopen {
-            open(url, controls: controls)
+        if let (url, controls, exposure) = reopen {
+            open(url, controls: controls, exposure: ProjectExposure(offset: exposure))
         }
         return written
-    }
-
-    /// `image`, a full-resolution render, turned and cropped as `controls` frame it, off the main actor.
-    private static func framed(_ image: CGImage, by controls: Controls) async -> CGImage {
-        let framing = controls.framing.checked
-        guard !framing.isIdentity else { return image }
-        return await Task.detached(priority: .userInitiated) { framing.apply(to: image) }.value
     }
 
     /// `name.ext` in `folder`, or `name 2.ext` and so on if that's taken.
@@ -862,42 +1410,44 @@ final class PhotoModel {
         saveTask?.cancel()
     }
 
-    /// The finished photo, for Share and Copy, while a photo is open.
+    /// The finished photo, for Share and Copy, while a photo is open and not being cropped.
     var finishedPhoto: FinishedPhoto? {
-        photo.map { FinishedPhoto(model: self, name: ($0.name as NSString).deletingPathExtension) }
+        guard !isCropping else { return nil }
+        return photo.map { FinishedPhoto(model: self, name: ($0.name as NSString).deletingPathExtension) }
     }
 
     /// The finished photo as a JPEG named `name`, as Save writes one, in a folder of its own in the
     /// temporary folder: what Share and Copy send (``FinishedPhoto``).
     func finishedFile(named name: String) async throws -> URL {
         let engine = try await makingEngine.value
-        let (controls, metadata, record) = (controls, metadata, editRecord)
-        let start = ContinuousClock.now
-        let image = try await Self.framed(engine.export(controls: controls, as: .jpeg), by: controls)
+        let (edit, metadata, record) = (edit, metadata, editRecord)
+        let (image, rendering) = try await EngineTime.measure(on: engine) {
+            try $0.export(controls: edit.controls, exposureEV: edit.exposureEV, as: .jpeg)
+        }
         let url = URL.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "\(name).jpg")
+        let writing = ContinuousClock.now
         try await Task.detached(priority: .userInitiated) {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try image.write(to: url, as: .jpeg, metadata: metadata, record: record)
         }.value
-        let elapsed = (ContinuousClock.now - start).formatted(.units(allowed: [.seconds, .milliseconds]))
-        note("Rendered \(url.lastPathComponent) to share in \(elapsed)")
+        let time = EngineTime(waited: rendering.waited, took: rendering.took + (.now - writing))
+        note("Rendered \(url.lastPathComponent) to share \(time.formatted([.seconds, .milliseconds]))")
         return url
     }
 
     /// What a saved photo records of its edit: the film and paper (or the film, scanned), the
     /// exposure as the slider shows it and the adjustments switched on, by their sidebar names.
-    private var editRecord: EditRecord { editRecord(for: controls) }
+    var editRecord: EditRecord { editRecord(for: controls, exposureEV: exposureEV) }
 
-    private func editRecord(for controls: Controls) -> EditRecord {
+    private func editRecord(for controls: Controls, exposureEV: Double) -> EditRecord {
         let filmName = films.first { $0.stock == controls.film }?.name ?? controls.film
         let paperName = papers.first { $0.stock == controls.paper }?.name ?? controls.paper
         func diffusion(_ filter: Parameters.DiffusionFilter.Family, _ strength: Double, on lens: String) -> String {
             "\(filter.name) \(strength.formatted(.number.precision(.fractionLength(0...3)))) on the \(lens)"
         }
         var summary = [controls.scanFilm ? "\(filmName), scanned" : "\(filmName) printed on \(paperName)"]
-        if controls == self.controls {
-            summary.append("\(exposureText) EV")
-        }
+        let stops = exposureEV.formatted(.number.precision(.fractionLength(1)).sign(strategy: .always(includingZero: false)))
+        summary.append("\(stops) EV")
         if controls.cameraDiffusion.active {
             summary.append(diffusion(controls.cameraDiffusion.filterFamily, controls.cameraDiffusion.strength, on: "lens"))
         }
@@ -915,7 +1465,7 @@ final class PhotoModel {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         return EditRecord(software: "SpektraMac \(version)", summary: summary.joined(separator: " · "),
                           keywords: (controls.scanFilm ? [filmName] : [filmName, paperName]) + ["SpektraMac"],
-                          controls: controls)
+                          controls: controls, exposureEV: exposureEV)
     }
 
     /// The exposure as the slider shows it, signed, to a tenth of a stop.
@@ -929,58 +1479,82 @@ final class PhotoModel {
     /// Spektrafilm's LUT tool's default size: trilinear interpolation between its entries is
     /// within ΔE2000 0.56 of exact (Portra 400 → Portra Endura), a 1 MB file.
     private static let lutSize = 33
-    /// macOS declares no type for `.cube` files, so the Save panel gets a dynamic one.
-    private static let cubeType = UTType(filenameExtension: "cube", conformingTo: .text)!
+    /// macOS declares no type for `.cube` files, so the Export LUT panel gets a dynamic one.
+    nonisolated static let cubeType = UTType(filenameExtension: "cube", conformingTo: .text)!
 
-    /// Writes the controls' look as a `.cube` LUT for LightCraft, which applies one to its
-    /// display-encoded sRGB, exposed as the exposure slider shows (``Engine/lut(controls:exposureEV:size:)``).
-    /// Its title, the name LightCraft shows, is the file's.
+    /// Drives the Export LUT panel (`fileExporter`); ``exportLUT()`` sets it.
+    var isExportingLUT = false
+    /// What the Export LUT panel writes, made before it opens: an export that throws as a
+    /// `fileExporter`'s panel closes stops the app (``save()``).
+    private(set) var lutFile: LUTFile?
+    /// What the Export LUT panel suggests, and the LUT's title if the file keeps it.
+    var lutName: String { controls.scanFilm ? filmName : "\(filmName) – \(paperName)" }
+
+    /// Renders the controls' look as a `.cube` LUT for LightCraft, which applies one to its
+    /// display-encoded sRGB, exposed as the exposure slider shows (``Engine/lut(controls:size:)``),
+    /// titled ``lutName``, then opens the Export LUT panel to write it.
     func exportLUT() {
         guard let engine else { return }
-        let stops = exposureText
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [Self.cubeType]
-        panel.nameFieldStringValue = controls.scanFilm ? filmName : "\(filmName) – \(paperName)"
-        panel.message = "The LUT carries this exposure (\(stops) EV) and every setting a LUT can hold. Grain, halation, glare, the burn, highlight boost and the sharper edges of the couplers' Edge contrast depend on neighbouring pixels or the whole photo, so they're left out."
-        panel.canCreateDirectories = true
+        let (edit, stops, title) = (edit, exposureText, lutName)
+        let comments = [
+            "Made with SpektraMac from Spektrafilm by Andrea Volpato (https://github.com/andreavolpato/spektrafilm).",
+            "Film and paper data: CC BY-SA 4.0.",
+            controls.scanFilm ? "Film: \(filmName), scanned" : "Film: \(filmName), printed on \(paperName)",
+            "Exposure: \(stops) EV",
+            "Input and output: sRGB, encoded",
+        ]
         Task {
-            guard let url = await destination(from: panel) else { return }
-            let (controls, exposureEV) = (controls, exposureEV)
-            let comments = [
-                "Made with SpektraMac from Spektrafilm by Andrea Volpato (https://github.com/andreavolpato/spektrafilm).",
-                "Film and paper data: CC BY-SA 4.0.",
-                controls.scanFilm ? "Film: \(filmName), scanned" : "Film: \(filmName), printed on \(paperName)",
-                "Exposure: \(stops) EV",
-                "Input and output: sRGB, encoded",
-            ]
             do {
-                let lut = try await engine.lut(controls: controls, exposureEV: exposureEV, size: Self.lutSize)
-                try lut.cube(title: url.deletingPathExtension().lastPathComponent, comments: comments)
-                    .write(to: url, options: .atomic)
-                note("Exported LUT \(url.lastPathComponent) at \(stops) EV")
+                let lut = try await engine.lut(controls: edit.controls, exposureEV: edit.exposureEV, size: Self.lutSize)
+                lutFile = LUTFile(lut: lut, title: title, comments: comments, stops: stops)
+                isExportingLUT = true
             } catch {
                 fail("Couldn't export the LUT", error, alert: true)
             }
         }
     }
 
+    /// What the Export LUT panel says once it's done. The LUT's title, the name LightCraft shows, is
+    /// the file's: the export can't know a name typed in the panel, so a file named otherwise is
+    /// written again with its own.
+    func lutExported(_ result: Result<URL, any Error>) {
+        do {
+            let url = try result.get()
+            guard let exported = lutFile else { return }
+            let title = url.deletingPathExtension().lastPathComponent
+            if title != exported.title {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                try exported.lut.cube(title: title, comments: exported.comments).write(to: url, options: .atomic)
+            }
+            note("Exported LUT \(url.lastPathComponent) at \(exported.stops) EV")
+        } catch {
+            fail("Couldn't export the LUT", error, alert: true)
+        }
+    }
+
     // MARK: Presets
 
     var canUsePresets: Bool { engine != nil }
+    /// Drives the Save Preset panel (`fileExporter`); ``savePreset()`` sets it.
+    var isSavingPreset = false
+    /// What the Save Preset panel writes, made before it opens, as for Export LUT (``lutFile``).
+    private(set) var presetFile: PresetFile?
 
     func savePreset() {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "\(filmName).json"
-        panel.canCreateDirectories = true
-        Task {
-            guard let url = await destination(from: panel) else { return }
-            do {
-                try controls.preset().write(to: url, options: .atomic)
-                note("Saved preset \(url.lastPathComponent)")
-            } catch {
-                fail("Couldn't save the preset", error, alert: true)
-            }
+        do {
+            presetFile = PresetFile(json: try controls.unframed.preset(), filename: "\(filmName).json")
+            isSavingPreset = true
+        } catch {
+            fail("Couldn't save the preset", error, alert: true)
+        }
+    }
+
+    /// What the Save Preset panel says once it's done.
+    func presetSaved(_ result: Result<URL, any Error>) {
+        switch result {
+        case .success(let url): note("Saved preset \(url.lastPathComponent)")
+        case .failure(let error): fail("Couldn't save the preset", error, alert: true)
         }
     }
 
@@ -997,7 +1571,7 @@ final class PhotoModel {
             }
             actionName = "Open Preset"
             var opened = checked(preset, from: url.lastPathComponent)
-            opened.framing = controls.framing
+            opened = opened.resetting(.crop, to: controls)
             controls = opened
             actionName = nil
             note("Opened preset \(url.lastPathComponent)")
@@ -1017,7 +1591,7 @@ final class PhotoModel {
     /// calls it as it quits.
     func storeSettings() {
         do {
-            try UserDefaults.standard.set(controls.preset(), forKey: Self.lastSettingsKey)
+            try defaults.set(controls.unframed.preset(), forKey: Self.lastSettingsKey)
         } catch {
             logger.error("Could not keep the settings: \(error.localizedDescription, privacy: .public)")
         }
@@ -1026,7 +1600,7 @@ final class PhotoModel {
     /// The settings the app last quit with, checked as a preset is; none if their film or paper is
     /// gone.
     private func lastSettings() -> Controls? {
-        guard let preset = UserDefaults.standard.data(forKey: Self.lastSettingsKey) else { return nil }
+        guard let preset = defaults.data(forKey: Self.lastSettingsKey) else { return nil }
         do {
             let settings = try Controls(preset: preset)
             return knowsStocks(of: settings) ? checked(settings, from: "the last settings") : nil
@@ -1039,21 +1613,21 @@ final class PhotoModel {
     /// Makes the current controls what choosing this film applies from now on.
     func makeDefaultForFilm() {
         do {
-            // Not the framing: it's this photo's.
-            try UserDefaults.standard.set(controls.unframed.preset(), forKey: Self.defaultsKey(controls.film))
+            try defaults.set(controls.unframed.preset(), forKey: Self.defaultsKey(controls.film))
             note("Made these settings the default for \(filmName)")
         } catch {
             fail("Couldn't make these settings the default for \(filmName)", error, alert: true)
         }
     }
 
-    /// Forgets the film's saved defaults and returns every control to the app's own.
-    /// Undo brings the saved defaults back with the controls.
+    /// Forgets the film's saved defaults and returns the look, every control of it, to the app's
+    /// own. The exposure stays as it is, as when a film is chosen or a preset opened: it's the
+    /// photo's (#377). Undo brings the saved defaults back with the controls.
     func restoreFactoryDefaults() {
         setSavedDefaults(nil, for: controls.film)
         actionName = "Restore Factory Defaults"
         var factory = Controls().choosing(film: controls.film, from: films)
-        factory.framing = controls.framing
+        factory = factory.resetting(.crop, to: controls)
         controls = factory
         actionName = nil
         // The defaults' undo, in the same step, has the name even if the controls were already these.
@@ -1064,8 +1638,8 @@ final class PhotoModel {
     /// Stores `preset` as `film`'s saved defaults, or forgets them for nil; Undo puts back what was.
     private func setSavedDefaults(_ preset: Data?, for film: String) {
         let key = Self.defaultsKey(film)
-        let previous = UserDefaults.standard.data(forKey: key)
-        UserDefaults.standard.set(preset, forKey: key)
+        let previous = defaults.data(forKey: key)
+        defaults.set(preset, forKey: key)
         undoManager?.registerUndo(withTarget: self) { model in
             model.setSavedDefaults(previous, for: film)
         }
@@ -1076,17 +1650,17 @@ final class PhotoModel {
     /// What a photo not edited yet opens with: the film and paper in use, and the rest from the
     /// film's saved defaults or the app's own, rather than the last photo's edit.
     func startingControls() -> Controls {
-        var start = UserDefaults.standard.data(forKey: Self.defaultsKey(controls.film))
+        var start = defaults.data(forKey: Self.defaultsKey(controls.film))
             .flatMap { try? Controls(preset: $0) } ?? Controls()
         start.film = controls.film
         start.paper = controls.paper
         start.scanFilm = controls.scanFilm
-        start.framing = Framing()
+        start = start.unframed
         return checked(start)
     }
 
     private func savedDefaults(for film: String) -> Controls? {
-        guard let preset = UserDefaults.standard.data(forKey: Self.defaultsKey(film)) else { return nil }
+        guard let preset = defaults.data(forKey: Self.defaultsKey(film)) else { return nil }
         do {
             return checked(try Controls(preset: preset), from: "the saved defaults for \(film)")
         } catch {
@@ -1099,7 +1673,7 @@ final class PhotoModel {
     /// (``Controls/checked(films:)``). Says in the log what it changed, if `source` names the preset.
     private func checked(_ controls: Controls, from source: String? = nil) -> Controls {
         var (checked, changed) = controls.checked(films: films)
-        checked.framing = checked.framing.checked
+        if controls.usesFrameCoordinates { checked = checked.resetting(.crop, to: controls) }
         if let source, !changed.isEmpty {
             note("Changed \(changed.formatted(.list(type: .and))) from \(source) to what SpektraMac can render")
         }
@@ -1111,123 +1685,50 @@ final class PhotoModel {
     /// The window's undo manager, which Edit › Undo and Redo use (``ContentView`` sets it). Undo goes
     /// back through the settings whichever photo is open, as they carry over from one to the next.
     @ObservationIgnored weak var undoManager: UndoManager?
-    /// The controls as a drag or an open menu found them: what they change undoes in one step once
-    /// it ends (``endChange()``).
-    @ObservationIgnored private var controlsBeforeChange: Controls?
+    /// The edit as a drag or an open menu found it: what they change undoes in one step once it
+    /// ends (``endChange()``).
+    @ObservationIgnored private var editBeforeChange: Edit?
     /// The next undo step's name, for a change named by what made it rather than what it changed.
     @ObservationIgnored private var actionName: String?
 
-    /// Holds the changes to the controls a drag or an open menu makes, to undo in one step.
+    /// Holds the changes to the edit a drag or an open menu makes, to undo in one step.
     func beginChange() {
-        if controlsBeforeChange == nil {
-            controlsBeforeChange = controls
+        if editBeforeChange == nil {
+            editBeforeChange = edit
         }
     }
 
-    /// Ends what ``beginChange()`` began: if the controls changed, one undo step sets them back.
+    /// Ends what ``beginChange()`` began: if the edit changed, one undo step sets it back.
     func endChange() {
-        guard let before = controlsBeforeChange else { return }
-        controlsBeforeChange = nil
-        if controls != before {
+        guard let before = editBeforeChange else { return }
+        editBeforeChange = nil
+        if edit != before {
             registerUndo(from: before)
         }
     }
 
-    /// Lets Undo set the controls back to `previous`, named after the settings group the change was
-    /// in unless ``actionName`` names it. Undoing sets the controls, which registers Redo, as named.
-    private func registerUndo(from previous: Controls) {
+    /// Lets Undo set the edit back to `previous`, the look and the exposure whole, named after the
+    /// settings group the change was in unless ``actionName`` names it. Undoing sets the edit,
+    /// which registers Redo, as named.
+    private func registerUndo(from previous: Edit) {
         guard let undoManager else { return }
-        let name = actionName ?? Controls.groupName(changedFrom: previous, to: controls)
+        let name = actionName ?? Edit.groupName(changedFrom: previous, to: edit)
         undoManager.registerUndo(withTarget: self) { model in
             model.actionName = name
-            model.controls = previous
+            model.edit = previous
             model.actionName = nil
         }
         undoManager.setActionName(name)
     }
 
-    // MARK: Framing
-
-    /// The Crop tab is open: the canvas shows the whole turned photo, the crop drawn over it.
-    var isCropping = false
-    /// The shape the crop is held to, and whether upright, so its long side is its height.
-    private(set) var cropAspect = CropAspect.free
-    private(set) var cropIsPortrait = false
-
-    /// The open photo's size in pixels, as it was shot.
-    var photoSize: CGSize { photo.map { CGSize(width: $0.width, height: $0.height) } ?? .zero }
-
-    /// Turns the photo a quarter, its crop with it, and the crop's shape.
-    func rotate(clockwise: Bool) {
-        controls.framing = controls.framing.turned(clockwise: clockwise)
-        if cropAspect.ratio(photo: photoSize) != nil {
-            cropIsPortrait.toggle()
-        }
+    func restoreWholeFrame() {
+        guard let photo else { return }
+        setFraming(.whole, from: photo.framing, named: "Reset Crop")
     }
 
-    /// Straight, uncropped and as shot, in one undo step.
-    func resetFraming() {
-        actionName = "Reset Crop"
-        controls.framing = Framing()
-        actionName = nil
-        cropAspect = .free
-    }
-
-    /// The crop's shape as a ratio of its fractions of the turned photo (width over height): what
-    /// the crop tool holds it to, nil if it's free.
-    var cropFractionRatio: CGFloat? {
-        guard let ratio = cropAspect.ratio(photo: photoSize) else { return nil }
-        let turned = controls.framing.turnedSize(of: photoSize)
-        guard turned.width > 0 else { return nil }
-        return (cropIsPortrait ? 1 / ratio : ratio) * turned.height / turned.width
-    }
-
-    /// Picks `aspect` for the crop, upright if the crop is now taller than wide.
-    func chooseCropAspect(_ aspect: CropAspect) {
-        let size = controls.framing.croppedSize(of: photoSize)
-        if aspect == .original {
-            // The photo's own shape, as it's turned.
-            let turned = controls.framing.turnedSize(of: photoSize)
-            cropIsPortrait = turned.height > turned.width
-        } else if cropAspect == .free || cropAspect == .original {
-            cropIsPortrait = size.height > size.width
-        }
-        cropAspect = aspect
-        fitCropToAspect()
-    }
-
-    /// Swaps the crop's shape between wide and tall.
-    func toggleCropOrientation() {
-        cropIsPortrait.toggle()
-        fitCropToAspect()
-    }
-
-    /// The largest crop of the chosen shape within the photo, around the crop's centre.
-    private func fitCropToAspect() {
-        guard let ratio = cropFractionRatio else { return }
-        var width = min(1, ratio), height = width / ratio
-        if height > 1 { (width, height) = (ratio, 1) }
-        let crop = controls.framing.crop
-        let x = min(max(crop.midX - width / 2, 0), 1 - width)
-        let y = min(max(crop.midY - height / 2, 0), 1 - height)
-        let fitted = CGRect(x: x, y: y, width: width, height: height)
-        if fitted != crop {
-            controls.framing.crop = fitted
-        }
-    }
-
-    /// Frames the last render again for the library's thumbnail, once the framing pauses.
-    private func scheduleFramedThumbnail() {
-        framedThumbnailTask?.cancel()
-        guard let render = lastFinishedRender, let url = photo?.url else { return }
-        framedThumbnailTask = Task {
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, photo?.url == url else { return }
-            let framing = controls.framing
-            let framed = await Task.detached(priority: .utility) { framing.apply(to: render) }.value
-            guard !Task.isCancelled else { return }
-            onFinishedRender?(url, framed)
-        }
+    private func applyStoredFrame() {
+        guard let photo else { return }
+        applyFraming(controls.frame(for: photo.wholeBounds.size))
     }
 
     // MARK: Adjustments
@@ -1237,19 +1738,20 @@ final class PhotoModel {
 
     /// Whether `adjustment`'s controls are what choosing the film applies.
     func isAtDefaults(_ adjustment: Controls.Adjustment) -> Bool {
-        controls == controls.resetting(adjustment, to: resetDefaults(for: controls.film))
+        edit == edit.resetting(adjustment, to: Edit(controls: resetDefaults(for: controls.film)))
     }
 
-    /// Returns `adjustment`'s controls to what choosing the film applies.
+    /// Returns `adjustment`'s controls to what choosing the film applies, and for the Exposure group
+    /// the exposure to as shot.
     func reset(_ adjustment: Controls.Adjustment) {
-        controls = controls.resetting(adjustment, to: resetDefaults(for: controls.film))
+        edit = edit.resetting(adjustment, to: Edit(controls: resetDefaults(for: controls.film)))
     }
 
     /// What a Reset button returns its controls to: the film's saved defaults, or the app's own.
     /// Saved defaults that can't be read were reported when the film was chosen, so here they're
     /// the app's own.
     private func resetDefaults(for film: String) -> Controls {
-        UserDefaults.standard.data(forKey: Self.defaultsKey(film))
+        defaults.data(forKey: Self.defaultsKey(film))
             .flatMap { try? Controls(preset: $0) }.map { checked($0) } ?? Controls()
     }
 
@@ -1260,9 +1762,9 @@ final class PhotoModel {
     }
 
     /// Sets the controls to `new` (checked as a preset is), as one undo step named `name`.
-    func apply(_ new: Controls, named name: String) {
+    func apply(_ new: Controls, exposure: ProjectExposure? = nil, named name: String) {
         actionName = name
-        controls = checked(new)
+        edit = Edit(controls: checked(new), exposureEV: photo.flatMap { exposure?.stops(in: $0.metering) } ?? exposureEV)
         actionName = nil
     }
 
@@ -1291,6 +1793,75 @@ final class PhotoModel {
         if alert {
             failure = Failure(title: "\(context).", message: error.localizedDescription)
         }
+    }
+}
+
+/// A LUT as Export LUT writes it, titled `title` (``PhotoModel/exportLUT()``).
+nonisolated struct LUTFile: Transferable {
+    let lut: LUT
+    let title: String
+    let comments: [String]
+    /// The exposure it carries, as the slider shows it, for the Log.
+    let stops: String
+    /// What the Export LUT panel says above its name field. Here, with the exposure the LUT was
+    /// made at, so the window's body, which shows the panel, reads no control for it (#386).
+    var message: String {
+        "The LUT carries this exposure (\(stops) EV) and every setting a LUT can hold. Grain, halation, glare, the burn, highlight boost and the sharper edges of the couplers' Edge contrast depend on neighbouring pixels or the whole photo, so they're left out."
+    }
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: PhotoModel.cubeType) { $0.lut.cube(title: $0.title, comments: $0.comments) }
+    }
+}
+
+/// The controls as Save Preset writes them (``Controls/preset()``).
+nonisolated struct PresetFile: Transferable {
+    let json: Data
+    /// What the Save Preset panel suggests as the file's name: the film's as the preset was made,
+    /// kept here for the window's body, as ``LUTFile/message`` is (#386).
+    let filename: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .json) { $0.json }
+    }
+}
+
+/// How long work on the engine waited for it, and took once the engine started on it. The engine
+/// does one thing at a time, so a preview asked for while a photo opens waits until it's open: timed
+/// from the asking, a 100 ms preview read as a 4-second one (#298).
+struct EngineTime {
+    var waited = Duration.zero
+    var took = Duration.zero
+
+    /// Runs `work` on `engine` and times it: from when the engine starts on it, and, apart, the wait
+    /// before that. The engine's API needn't change for it: `run(_:on:)` is isolated to the engine,
+    /// so it reads the clock as the engine starts on the work.
+    static func measure<T: Sendable>(on engine: Engine, _ work: @Sendable (isolated Engine) throws -> T)
+        async throws -> (T, EngineTime) {
+        let asked = ContinuousClock.now
+        let (value, started, finished) = try await run(work, on: engine)
+        return (value, EngineTime(waited: started - asked, took: finished - started))
+    }
+
+    /// `work` on `engine`, with when it started and finished there.
+    private static func run<T: Sendable>(_ work: @Sendable (isolated Engine) throws -> T,
+                                         on engine: isolated Engine)
+        throws -> (T, started: ContinuousClock.Instant, finished: ContinuousClock.Instant) {
+        let started = ContinuousClock.now
+        let value = try work(engine)
+        return (value, started, .now)
+    }
+
+    static func += (total: inout EngineTime, time: EngineTime) {
+        total.waited += time.waited
+        total.took += time.took
+    }
+
+    /// "in 98 ms", then ", after waiting 3 911 ms" if it waited a millisecond or more, in `units`.
+    func formatted(_ units: Set<Duration.UnitsFormatStyle.Unit> = [.milliseconds]) -> String {
+        let style = Duration.UnitsFormatStyle.units(allowed: units)
+        let wait = waited >= .milliseconds(1) ? ", after waiting \(waited.formatted(style))" : ""
+        return "in \(took.formatted(style))\(wait)"
     }
 }
 

@@ -6,18 +6,20 @@ import Metal
 import MetalPerformanceShaders
 import UniformTypeIdentifiers
 
-/// What the app's controls set. Everything else stays at Spektrafilm's defaults for the film and
-/// paper. A preset is these values as JSON.
+/// The look: what the app's controls set, but for the exposure, which is the photo's (``Edit``).
+/// Everything else stays at Spektrafilm's defaults for the film and paper. A preset is these values
+/// as JSON.
 public struct Controls: Codable, Sendable, Hashable {
     /// Stock names (`profiles/<stock>.json`).
     public var film = "kodak_portra_400"
     public var paper = "kodak_portra_endura"
     /// Scan the developed film itself instead of a print of it (`io.scan_film`).
     public var scanFilm = false
-    /// The exposure: `exposureMark`'s reading for the photo (``MeteringReadings``) plus
-    /// `exposureOffsetEV` stops. A new photo opens at the same mark's own reading.
-    public var exposureMark = MeteringMark.centreWeighted
-    public var exposureOffsetEV = 0.0
+    /// The minutes a black-and-white film, and print film, are developed for: the nearest their
+    /// profiles were measured at, and with `nil` their standard ones (``Engine/developmentTimes(of:asking:)``).
+    /// Longer gives more contrast. A colour stock is developed one way, whatever these say.
+    public var filmDevelopmentTime: Double?
+    public var paperDevelopmentTime: Double?
     /// Stops the brightest highlights are raised by before they reach the film, rebuilding light
     /// the camera clipped (0 is off).
     public var highlightBoost = 0.0
@@ -92,6 +94,7 @@ public struct Controls: Codable, Sendable, Hashable {
     /// `rotation` quarter turns clockwise, straightened by `straighten` degrees clockwise, zoomed in
     /// so no corner shows, then cropped to `crop…`, fractions of the turned photo's width and height
     /// from its top left.
+    public var usesFrameCoordinates = false
     public var rotation = 0
     public var straighten = 0.0
     public var cropX = 0.0
@@ -116,7 +119,8 @@ public struct Controls: Codable, Sendable, Hashable {
         return defaults.merging(stored) { merging($1, over: $0) }
     }
 
-    /// The controls as a preset: JSON, readable and with sorted keys so presets diff cleanly.
+    /// The controls as a preset: JSON, readable and with sorted keys so presets diff cleanly. A
+    /// film's saved defaults and the settings the app quits with are presets too.
     public func preset() throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -135,8 +139,6 @@ public struct Controls: Codable, Sendable, Hashable {
         // makes too wide to size its convolution by, stopping the engine.
         let diffusionStrength = 0.125...2.0, diffusionSize = 0.0...3.0, diffusionWarmth = -1.5...1.5
         return [
-            // The Exposure slider's −4…+8 stops, from a mark at either end of them.
-            \.exposureOffsetEV: -12...12,
             \.highlightBoost: 0...10,
             \.printExposure: 0...2,
             \.yFilterShift: filterShift,
@@ -216,9 +218,30 @@ extension Controls {
     public enum Adjustment: String, CaseIterable, Codable, Sendable {
         case stocks, exposure, cameraDiffusion, halation, couplers, grain, contrast, enlarger, vignette, burn, enlargerDiffusion,
              glare, scanLook, crop
+        /// The group as the panel titles it: the Undo name of a change to its controls.
+        public var name: String {
+            switch self {
+            case .stocks: "Film & Paper"
+            case .crop: "Crop"
+            case .vignette: "Vignette"
+            case .scanLook: "Scanned Print"
+            case .exposure: "Exposure"
+            case .cameraDiffusion: "Lens Diffusion"
+            case .halation: "Halation"
+            case .couplers: "Couplers"
+            case .grain: "Grain"
+            case .contrast: "Contrast"
+            case .enlarger: "Enlarger"
+            case .burn: "Burn"
+            case .enlargerDiffusion: "Enlarger Diffusion"
+            case .glare: "Glare"
+            }
+        }
     }
 
-    /// These controls with `adjustment`'s from `defaults`: the film's saved defaults, or the app's own.
+    /// These controls with `adjustment`'s from `defaults`: the film's saved defaults, or the app's
+    /// own. The Exposure group's reset also puts back the photo's exposure, which is the edit's
+    /// (``Edit/resetting(_:to:)``).
     public func resetting(_ adjustment: Adjustment, to defaults: Controls) -> Controls {
         var reset = self
         switch adjustment {
@@ -226,9 +249,9 @@ extension Controls {
             reset.film = defaults.film
             reset.paper = defaults.paper
             reset.scanFilm = defaults.scanFilm
+            reset.filmDevelopmentTime = defaults.filmDevelopmentTime
+            reset.paperDevelopmentTime = defaults.paperDevelopmentTime
         case .exposure:
-            reset.exposureMark = defaults.exposureMark
-            reset.exposureOffsetEV = defaults.exposureOffsetEV
             reset.highlightBoost = defaults.highlightBoost
         case .cameraDiffusion:
             reset.cameraDiffusion = defaults.cameraDiffusion
@@ -280,6 +303,7 @@ extension Controls {
             reset.scanShadowAmount = defaults.scanShadowAmount
             reset.scanShadowRange = defaults.scanShadowRange
         case .crop:
+            reset.usesFrameCoordinates = defaults.usesFrameCoordinates
             reset.rotation = defaults.rotation
             reset.straighten = defaults.straighten
             reset.cropX = defaults.cropX
@@ -290,46 +314,33 @@ extension Controls {
         return reset
     }
 
-    /// The settings group a change is in, as the panel names it, by the first control it changed:
-    /// the change's Undo name.
+    /// The settings group a change to the look is in (``Edit/groupName(changedFrom:to:)``).
     public static func groupName(changedFrom old: Controls, to new: Controls) -> String {
-        let changed = zip(Mirror(reflecting: old).children, Mirror(reflecting: new).children)
-            .first { "\($0.value)" != "\($1.value)" }?.0.label ?? ""
-        return switch changed {
-        case "film": "Film"
-        case "paper": "Paper"
-        case "scanFilm": "Print or Film"
-        case "exposureMark", "exposureOffsetEV", "highlightBoost": "Exposure"
-        case "printExposure", "yFilterShift", "mFilterShift": "Enlarger"
-        case let name where name.hasPrefix("preflash"): "Enlarger"
-        case let name where name.hasPrefix("vignette"): "Vignette"
-        case let name where name.hasPrefix("scan") && name != "scanFilm": "Scanned Print"
-        case "printContrast", "printHighlightContrast", "printShadowContrast": "Contrast"
-        case "cameraDiffusion": "Lens Diffusion"
-        case "enlargerDiffusion": "Enlarger Diffusion"
-        case let name where name.hasPrefix("burn"): "Burn"
-        case let name where name.hasPrefix("glare"): "Glare"
-        case let name where name.hasPrefix("halation") || name.hasPrefix("scatter"): "Halation"
-        case let name where name.hasPrefix("coupler"): "Couplers"
-        case let name where name.hasPrefix("grain"): "Grain"
-        case "rotation": "Rotate"
-        case "straighten": "Straighten"
-        case let name where name.hasPrefix("crop"): "Crop"
-        default: "Settings"
-        }
+        Edit.groupName(changedFrom: Edit(controls: old), to: Edit(controls: new))
     }
 
     /// These controls with `film`, its target paper (if it has one) and slides viewed directly,
-    /// as Spektrafilm's GUI does: what choosing a film without saved defaults sets. `films` are
-    /// the films to choose from (``Engine/films``).
+    /// as Spektrafilm's GUI does, each stock it sets developed its standard way: what choosing a
+    /// film without saved defaults sets. `films` are the films to choose from (``Engine/films``).
     public func choosing(film: String, from films: [ProfileInfo]) -> Controls {
         var controls = self
         controls.film = film
+        controls.filmDevelopmentTime = nil
         guard let info = films.first(where: { $0.stock == film }) else { return controls }
-        if let paper = info.targetPrint {
-            controls.paper = paper
+        // Double-X's profile names no print: it's printed on Kodak's black-and-white print film,
+        // as the Vision3 negatives' profiles name 2383.
+        if let paper = info.targetPrint ?? (film == "kodak_doublex" ? "kodak_2302" : nil) {
+            controls = controls.choosing(paper: paper)
         }
         controls.scanFilm = info.type == .positive
+        return controls
+    }
+
+    /// These controls with `paper`, developed its standard way.
+    public func choosing(paper: String) -> Controls {
+        var controls = self
+        controls.paper = paper
+        controls.paperDevelopmentTime = nil
         return controls
     }
 
@@ -347,27 +358,6 @@ extension Controls {
         return (checked, changed)
     }
 
-    /// How close to a mark, in stops, the exposure lands on it (``settingExposure(_:readings:)``).
-    public static let exposureSnap = 0.15
-
-    /// The exposure these controls give a photo metered as `readings`, in stops over it as shot:
-    /// their mark's reading plus their offset.
-    public func exposureEV(readings: MeteringReadings) -> Double {
-        readings.reading(resolving: exposureMark).ev + exposureOffsetEV
-    }
-
-    /// These controls with the exposure at `ev` stops over a photo metered as `readings`, as shot.
-    /// Within ``exposureSnap`` of a mark, it lands on the mark; elsewhere it keeps the nearest mark
-    /// and the offset from it, so the next photo opens as far from that mark's own reading.
-    public func settingExposure(_ ev: Double, readings: MeteringReadings) -> Controls {
-        let nearest = MeteringMark.allCases.compactMap { mark in readings.ev[mark.rawValue].map { (mark, $0) } }
-            .min { abs($0.1 - ev) < abs($1.1 - ev) }!
-        var controls = self
-        controls.exposureMark = nearest.0
-        controls.exposureOffsetEV = abs(ev - nearest.1) < Self.exposureSnap ? 0 : ev - nearest.1
-        return controls
-    }
-
     /// The Exposure slider's range for a photo metered as `readings` (nil with none open): −4…+8
     /// stops, widened to whole stops past any reading outside it. Not past the exposure: a drag
     /// held at the end would widen it, and the next step follow it.
@@ -381,29 +371,75 @@ extension Controls {
     public enum Strip: CaseIterable, Sendable {
         case exposure, couplerSaturation, printExposure
 
-        /// Whether this strip's control changes what `controls` show.
-        public func applies(to controls: Controls) -> Bool {
+        /// Whether this strip's control changes what `controls` show. `films` are the films to
+        /// choose from (``Engine/films``): the saturation, which is between a film's layers,
+        /// changes nothing of a black-and-white film's one.
+        public func applies(to controls: Controls, films: [ProfileInfo]) -> Bool {
             switch self {
             case .exposure: true
-            case .couplerSaturation: controls.couplers
+            case .couplerSaturation:
+                controls.couplers && films.first { $0.stock == controls.film }?.channelModel != .blackAndWhite
             case .printExposure: !controls.scanFilm
             }
         }
     }
 
-    /// These controls with `strip`'s control at `value`: for the exposure, `value` stops over the
-    /// photo as shot (metered as `readings`), from the controls' mark.
-    public func setting(_ strip: Strip, to value: Double, readings: MeteringReadings) -> Controls {
-        var controls = self
+}
+
+/// A photo's edit: the look, and what's the photo's own. The look carries over from one photo to
+/// the next, and is what a preset, a film's saved defaults and the settings the app quits with
+/// hold. The exposure is the photo's: the app opens each photo at 0, and no look sets it. Undo
+/// goes back through edits.
+public struct Edit: Sendable, Hashable {
+    /// The look.
+    public var controls: Controls
+    /// The exposure, in stops over the photo as shot.
+    public var exposureEV: Double
+
+    public init(controls: Controls = Controls(), exposureEV: Double = 0) {
+        self.controls = controls
+        self.exposureEV = exposureEV
+    }
+
+    /// This edit with `adjustment`'s controls from `defaults`' (``Controls/resetting(_:to:)``), and
+    /// for the Exposure group its exposure too.
+    public func resetting(_ adjustment: Controls.Adjustment, to defaults: Edit) -> Edit {
+        var reset = self
+        reset.controls = controls.resetting(adjustment, to: defaults.controls)
+        if adjustment == .exposure {
+            reset.exposureEV = defaults.exposureEV
+        }
+        return reset
+    }
+
+    /// The settings group a change is in, as the panel names it: the change's Undo name. The stocks,
+    /// Print | Film and the development times, which no adjustment resets, come first. Then the
+    /// first adjustment with a control that changed: the first whose reset to `old` changes `new`,
+    /// so ``resetting(_:to:)`` is the one list of each group's controls.
+    public static func groupName(changedFrom old: Edit, to new: Edit) -> String {
+        let (before, after) = (old.controls, new.controls)
+        if after.film != before.film { return "Film" }
+        if after.paper != before.paper { return "Paper" }
+        if after.scanFilm != before.scanFilm { return "Print or Film" }
+        if after.filmDevelopmentTime != before.filmDevelopmentTime
+            || after.paperDevelopmentTime != before.paperDevelopmentTime {
+            return "Development"
+        }
+        return Controls.Adjustment.allCases.first { new.resetting($0, to: old) != new }?.name ?? "Settings"
+    }
+
+    /// This edit with `strip`'s control at `value`.
+    public func setting(_ strip: Controls.Strip, to value: Double) -> Edit {
+        var edit = self
         switch strip {
         case .exposure:
-            controls.exposureOffsetEV = value - readings.reading(resolving: exposureMark).ev
+            edit.exposureEV = value
         case .couplerSaturation:
-            controls.couplerSaturation = value
+            edit.controls.couplerSaturation = value
         case .printExposure:
-            controls.printExposure = value
+            edit.controls.printExposure = value
         }
-        return controls
+        return edit
     }
 }
 
@@ -520,7 +556,7 @@ public actor Engine {
     public static let outputColorSpace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
     /// The colour space of export renders: ``outputSpace`` with its transfer function (sRGB's).
     public static let exportColorSpace = CGColorSpace(name: CGColorSpace.displayP3)!
-    /// The colour space LUTs take and give (``lut(controls:exposureEV:size:)``): sRGB with its
+    /// The colour space LUTs take and give (``lut(controls:size:)``): sRGB with its
     /// transfer function.
     static let lutColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     /// The input colour space: RGBImage's working space, linear.
@@ -543,6 +579,18 @@ public actor Engine {
             Task { await self?.releaseReservedMemory() }
         }
         memoryPressure.activate()
+    }
+
+    /// The times in minutes `stock` was measured developed for, shortest first, its standard one,
+    /// and the one that asking for `minutes` gives (``Controls/filmDevelopmentTime``): the
+    /// nearest, and for `nil` the standard. `nil` for a stock with no choice of them: every colour
+    /// stock, and Tri-X Reversal.
+    public nonisolated func developmentTimes(of stock: String, asking minutes: Double?)
+        -> (measured: [Double], standard: Double, developed: Double)? {
+        guard let developments = profiles[stock]?.data.developments, developments.count > 1,
+              let standard = ProfileData.Development.asked(nil, of: developments),
+              let developed = ProfileData.Development.asked(minutes, of: developments) else { return nil }
+        return (developments.map(\.minutes), standard.minutes, developed.minutes)
     }
 
     /// Lets the memory set aside for renders of the whole photo go, with the steps kept from the
@@ -574,6 +622,8 @@ public actor Engine {
 
     /// The open photo on the GPU, at full size, as its preview and as its thumbnail.
     private struct Photo {
+        /// All of the photo as it opened: `full`'s texture, unless it's framed (``frame(_:)``).
+        let whole: any MTLTexture
         var full: PhotoImage
         var preview: PhotoImage
         /// Made for the first thumbnail render rather than as the photo opens: the strips render
@@ -581,27 +631,18 @@ public actor Engine {
         var thumbnail: PhotoImage?
         /// The last `reduced` render's image of the photo.
         var reduced: PhotoImage
-        /// What Vision found in the photo, for metering the images made later.
-        let regions: MeteringRegions
     }
 
-    /// One image of the photo with the exposure each metering mark gives it (Spektrafilm meters
-    /// each image on its own preview), and what the last render of it left to start from: the
-    /// film's log exposure and the developed film. Renders only read these textures.
+    /// One image of the photo, and what the last render of it left to start from: the film's log
+    /// exposure and the developed film. Renders only read these textures.
     private struct PhotoImage {
         let texture: any MTLTexture
-        let metering: MeteringReadings
         var exposure: Step?
         var film: Step?
-
-        /// The exposure `controls` give this image: their mark's reading for it plus their offset.
-        func exposureEV(for controls: Controls) -> Double {
-            controls.exposureEV(readings: metering)
-        }
     }
 
     /// A step's result and what it was made from: the film, the parameters it reads and the
-    /// exposure (a mark's reading for the photo plus an offset, so not a parameter).
+    /// exposure, which the controls set rather than the parameters, as Spektrafilm meters it.
     private struct Step {
         struct Key: Equatable {
             let film: String
@@ -647,47 +688,67 @@ public actor Engine {
 
     /// Makes `image` (``RGBImage/decode(contentsOf:)``) the photo renders work on: Core Image
     /// renders it once into a texture, and its preview (at most ``previewMaxSize`` on the long side)
-    /// from that on the GPU. Vision looks for the metering marks' regions in the preview, and each
-    /// image is metered once at every mark, in place. Throws ``PhotoTooLargeError`` for a photo over
-    /// ``maxSide`` on a side. A photo that fails to open leaves the open one open, to render on.
+    /// from that on the GPU. Vision looks for the metering marks' regions in the preview, which is
+    /// metered at every mark. Throws ``PhotoTooLargeError`` for a photo over
+    /// ``maxSide`` on a side. A photo that fails to open leaves the open one open, to render on,
+    /// with the memory and steps kept from its renders.
     public func open(_ image: CIImage) throws -> OpenedPhoto {
         let extent = image.extent.integral
         let (width, height) = (Int(extent.width), Int(extent.height))
         guard max(width, height) <= Self.maxSide else { throw PhotoTooLargeError(width: width, height: height) }
-        // The memory set aside for renders of all of the previous photo goes; the photo itself stays
-        // until this one has opened.
-        releaseFullSizeMemory()
-        let full = gpu.makeReadableTexture(width: width, height: height)
-        try render(image, from: extent, into: full)
+        let whole = gpu.makeReadableTexture(width: width, height: height)
+        try render(image, from: extent, into: whole)
+        return try work(on: whole, of: whole)
+    }
+
+    /// Frames the open photo as `framing` has it, from all of it as it opened: turned, straightened
+    /// and cropped (to whole pixels; unstraightened, inside all of it turned). That's then the photo
+    /// renders work on, as if framed that way in the camera: it fills the film's frame, so grain and
+    /// halation are as fine as on the whole photo, and it's metered on its own. The whole photo stays
+    /// on the GPU beside it (16 bytes a pixel), to frame again from. Framing that fails leaves the
+    /// photo as it was.
+    public func frame(_ framing: Framing) throws -> OpenedPhoto {
+        guard let whole = photo?.whole else { preconditionFailure("Framing before a photo is open") }
+        let size = CGSize(width: whole.width, height: whole.height)
+        let bounds = CGRect(origin: .zero, size: framing.turned(size))
+        let crop = framing.crop.map { framing.angle == 0 ? $0.integral.intersection(bounds) : $0.integral } ?? bounds
+        let region = crop.isEmpty ? bounds : crop
+        // All of it as it opened is the texture it opened into, so its renders are as before.
+        if framing.quarterTurns == 0, framing.angle == 0, region == bounds {
+            return try work(on: whole, of: whole)
+        }
+        let framed = gpu.makeReadableTexture(width: Int(region.width), height: Int(region.height))
+        // Core Image puts a texture's first row at the bottom, and measures up from there.
+        let upright = CIImage(mtlTexture: whole, options: [.colorSpace: RGBImage.workingColorSpace])!.oriented(.downMirrored)
+        try render(framing.applied(to: upright, size: size),
+                   from: CGRect(x: region.minX, y: bounds.height - region.maxY, width: region.width, height: region.height),
+                   into: framed)
+        return try work(on: framed, of: whole)
+    }
+
+    /// Makes `full`, all or a part of the photo opened into `whole`, the photo renders work on:
+    /// the rest of ``open(_:)``.
+    private func work(on full: any MTLTexture, of whole: any MTLTexture) throws -> OpenedPhoto {
+        let (width, height) = (full.width, full.height)
         let preview = try scaled(full, toLongSide: previewMaxSize)
         // Auto-exposure is metered the same way in every mode (input space, no CCTF decoding).
         let space = tables.colourSpaces[Self.inputColorSpace]!
-        let previewLuminance = meteredLuminance(of: Pixels(preview), colourSpace: space, cctfDecoding: false)
-        let centreWeighted = MeteringReadings(luminance: previewLuminance.y, width: previewLuminance.width,
-                                              height: previewLuminance.height, regions: nil).reading(resolving: .centreWeighted)
-        // The full image's luminance (about 40 ms at 12 MP, on the CPU) while Vision looks at the
-        // preview: it needs no regions.
-        nonisolated(unsafe) let fullPixels = Pixels(full)
-        nonisolated(unsafe) var fullLuminance: (y: [Double], width: Int, height: Int)?
-        let metering = DispatchGroup()
-        if full !== preview {
-            DispatchQueue.global(qos: .userInitiated).async(group: metering) {
-                fullLuminance = meteredLuminance(of: fullPixels, colourSpace: space, cctfDecoding: false)
-            }
-        }
-        let found = Result { try MeteringRegions(finding: visionView(of: preview, exposure: centreWeighted.ev)) }
-        metering.wait()  // even if Vision failed: the metering reads `full`
-        let regions = try found.get()
-        let previewImage = PhotoImage(texture: preview, metering: MeteringReadings(
-            luminance: previewLuminance.y, width: previewLuminance.width, height: previewLuminance.height, regions: regions))
-        let fullImage = fullLuminance.map { luminance in
-            PhotoImage(texture: full, metering: MeteringReadings(luminance: luminance.y, width: luminance.width,
-                                                                 height: luminance.height, regions: regions))
-        } ?? previewImage
-        photo = Photo(full: fullImage, preview: previewImage, reduced: previewImage, regions: regions)
+        let luminance = meteredLuminance(of: Pixels(preview), colourSpace: space, cctfDecoding: false)
+        // Centre-weighted always has a reading: Vision needs no regions for it.
+        let centreWeighted = MeteringReadings(luminance: luminance.y, width: luminance.width, height: luminance.height,
+                                              regions: nil).ev[MeteringMark.centreWeighted.rawValue]!
+        let regions = try MeteringRegions(finding: visionView(of: preview, exposure: centreWeighted))
+        // Nothing left can throw: the memory set aside for renders of all of the previous photo
+        // goes, with its kept steps. Until here, a photo that fails to open leaves them, so the
+        // open photo's next zoom or save starts from them.
+        releaseFullSizeMemory()
+        let metering = MeteringReadings(luminance: luminance.y, width: luminance.width, height: luminance.height,
+                                        regions: regions)
+        let previewImage = PhotoImage(texture: preview)
+        photo = Photo(whole: whole, full: full === preview ? previewImage : PhotoImage(texture: full),
+                      preview: previewImage, reduced: previewImage)
         return OpenedPhoto(width: width, height: height, previewWidth: preview.width, previewHeight: preview.height,
-                           metering: previewImage.metering,
-                           meteringOverlays: regions.overlays(for: previewImage.metering, width: width, height: height))
+                           metering: metering, meteringOverlays: regions.overlays(for: metering, width: width, height: height))
     }
 
     /// Loads the models Vision looks for the metering marks' regions with (about 0.2 s on an M1
@@ -706,15 +767,6 @@ public actor Engine {
         let texture = gpu.makeReadableTexture(width: Int(scaled.extent.width), height: Int(scaled.extent.height))
         try render(scaled, from: scaled.extent, into: texture)
         return texture
-    }
-
-    /// `texture` as an image of the open photo, metered at every mark (in the input space, no
-    /// CCTF decoding, as in every mode).
-    private func metered(_ texture: any MTLTexture, regions: MeteringRegions) -> PhotoImage {
-        let luminance = meteredLuminance(of: Pixels(texture), colourSpace: tables.colourSpaces[Self.inputColorSpace]!,
-                                         cctfDecoding: false)
-        return PhotoImage(texture: texture, metering: MeteringReadings(
-            luminance: luminance.y, width: luminance.width, height: luminance.height, regions: regions))
     }
 
     /// What Vision looks at: `preview` exposed by Spektrafilm's meter, so a dim scene is readable, as 8-bit
@@ -743,16 +795,18 @@ public actor Engine {
 
     /// The simulation of the open photo as `controls` set it: the scanned print, or the developed
     /// film itself. Throws `CancellationError` when the task is cancelled.
-    public func render(controls: Controls, mode: RenderMode) throws -> RGBImage {
-        let output = try renderTexture(controls: controls, mode: mode).output
+    /// At `exposureEV` stops over the photo as shot.
+    public func render(controls: Controls, exposureEV: Double = 0, mode: RenderMode) throws -> RGBImage {
+        let output = try renderTexture(controls: controls, exposureEV: exposureEV, mode: mode).output
         return RGBImage(width: output.width, height: output.height, pixels: gpu.download(output))
     }
 
     /// The photo rendered for a file of `type` (``RenderMode/export``) as the file stores it: 16
     /// bits per channel for TIFF and PNG, 8 for JPEG, in ``exportColorSpace``
     /// (``GPU/image(of:bits:colorSpace:)``). Throws `CancellationError` when the task is cancelled.
-    public func export(controls: Controls, as type: UTType) throws -> CGImage {
-        try gpu.image(of: renderTexture(controls: controls, mode: .export).output, bits: type.conforms(to: .jpeg) ? 8 : 16,
+    /// At `exposureEV` stops over the photo as shot.
+    public func export(controls: Controls, exposureEV: Double = 0, as type: UTType) throws -> CGImage {
+        try gpu.image(of: renderTexture(controls: controls, exposureEV: exposureEV, mode: .export).output, bits: type.conforms(to: .jpeg) ? 8 : 16,
                       colorSpace: Self.exportColorSpace)
     }
 
@@ -760,8 +814,9 @@ public actor Engine {
     /// long side. By default that's the most Core Animation can texture (``maxSide``), so the canvas
     /// zooms into the render's own pixels. Core Image scales larger ones down on the GPU, so only
     /// that comes back from it.
-    public func display(controls: Controls, mode: RenderMode, maxPixels: Int = maxSide) throws -> CGImage {
-        let output = try renderTexture(controls: controls, mode: mode).output
+    public func display(controls: Controls, exposureEV: Double = 0, mode: RenderMode, maxPixels: Int = maxSide) throws
+        -> CGImage {
+        let output = try renderTexture(controls: controls, exposureEV: exposureEV, mode: mode).output
         // Core Image puts a texture's first row at the bottom.
         guard let image = CIImage(mtlTexture: output, options: [.colorSpace: Self.outputColorSpace]) else {
             throw DisplayError()
@@ -787,7 +842,7 @@ public actor Engine {
     /// The work is in functions of its own, so each one's copies of the photo and the parameters
     /// leave the stack before the next: a debug build keeps every temporary of a function on its
     /// stack at once, and the engine's queue has 512 KB.
-    private func renderTexture(controls: Controls, mode: RenderMode) throws
+    private func renderTexture(controls: Controls, exposureEV: Double, mode: RenderMode) throws
         -> (output: any MTLTexture, burnMask: (any MTLTexture)?) {
         guard photo != nil else { preconditionFailure("Rendering before a photo is open") }
         let parameters = parameters(for: controls, mode: mode)
@@ -803,7 +858,8 @@ public actor Engine {
         let image = try image(for: mode)
         setAsideMemory(for: image)
         // In place, so the steps these controls don't match are released before the render.
-        return try render(&photo![keyPath: image], controls: controls, parameters: parameters, simulation: simulation)
+        return try render(&photo![keyPath: image], controls: controls, exposureEV: exposureEV, parameters: parameters,
+                          simulation: simulation)
     }
 
     /// The image of the photo `mode` renders, made first if it's a thumbnail or a reduced image not
@@ -817,8 +873,7 @@ public actor Engine {
         case .thumbnail:
             if photo.thumbnail == nil {
                 let thumbnail = try scaled(photo.full.texture, toLongSide: thumbnailMaxSize)
-                self.photo!.thumbnail = thumbnail === photo.full.texture
-                    ? photo.full : metered(thumbnail, regions: photo.regions)
+                self.photo!.thumbnail = thumbnail === photo.full.texture ? photo.full : PhotoImage(texture: thumbnail)
             }
             return \.thumbnail!
         case .reduced(let longSide):
@@ -826,7 +881,7 @@ public actor Engine {
             guard longSide < max(full.width, full.height) else { return \.full }
             let last = photo.reduced.texture
             if max(last.width, last.height) != longSide {
-                self.photo!.reduced = metered(try scaled(full, toLongSide: longSide), regions: photo.regions)
+                self.photo!.reduced = PhotoImage(texture: try scaled(full, toLongSide: longSide))
             }
             return \.reduced
         case .full, .export:
@@ -852,9 +907,8 @@ public actor Engine {
 
     /// Renders `image` from the first step `controls` change since its last render, and keeps its
     /// film exposure and developed film for the next.
-    private func render(_ image: inout PhotoImage, controls: Controls, parameters: Parameters,
+    private func render(_ image: inout PhotoImage, controls: Controls, exposureEV: Double, parameters: Parameters,
                         simulation: Simulation) throws -> (output: any MTLTexture, burnMask: (any MTLTexture)?) {
-        let exposureEV = image.exposureEV(for: controls)
         let keys = Step.keys(for: controls, parameters: parameters, exposureEV: exposureEV)
         // What's still valid of the last render; the rest is released before this one.
         if image.exposure?.key != keys.exposure {
@@ -880,8 +934,11 @@ public actor Engine {
     /// Where `controls`' burn falls on the photo's preview, for the canvas to show while a Burn
     /// slider is held: white, with how much of the burn each pixel gets as alpha. Nil with the
     /// burn off.
-    public func burnMask(controls: Controls) throws -> CGImage? {
-        guard let mask = try renderTexture(controls: controls, mode: .preview).burnMask else { return nil }
+    /// At `exposureEV` stops over the photo as shot.
+    public func burnMask(controls: Controls, exposureEV: Double = 0) throws -> CGImage? {
+        guard let mask = try renderTexture(controls: controls, exposureEV: exposureEV, mode: .preview).burnMask else {
+            return nil
+        }
         // Core Image puts a texture's first row at the bottom. The mask (in red) becomes the alpha.
         let overlay = CIImage(mtlTexture: mask, options: [.colorSpace: NSNull()])!
             .oriented(.downMirrored)
@@ -899,11 +956,11 @@ public actor Engine {
 
     /// A `size`³ 3D LUT of `controls`' look, for an app that applies one to display-encoded sRGB
     /// (LightCraft does, after its own edits): each sRGB colour of the lattice opened as a photo is
-    /// (Core Image decodes it into the working space), exposed `exposureEV` stops over itself and
+    /// (Core Image decodes it into the working space), exposed `exposureEV` stops over, and
     /// rendered as an export. What depends on other pixels is left out
     /// (``Parameters/applyPerPixelMode()``). Doesn't touch the open photo. At most 128: the lattice
     /// renders as an image size² wide, and a texture is at most 16384.
-    public func lut(controls: Controls, exposureEV: Double, size: Int) throws -> LUT {
+    public func lut(controls: Controls, exposureEV: Double = 0, size: Int) throws -> LUT {
         precondition((2...128).contains(size))
         var parameters = parameters(for: controls, mode: .export)
         parameters.applyPerPixelMode()
@@ -937,22 +994,23 @@ public actor Engine {
 
     /// The open photo's ``ToneGraph`` as `controls` set it. The curve is the print's whatever the
     /// toolbar shows, with what a LUT holds (``Parameters/applyPerPixelMode()``): a ramp of greys
-    /// rendered as ``lut(controls:exposureEV:size:)`` renders its lattice. The histogram is of the
-    /// preview's film exposure, kept from its last render if that had these controls' exposure.
-    public func toneGraph(controls: Controls) throws -> ToneGraph {
+    /// rendered as ``lut(controls:size:)`` renders its lattice. The histogram is of the
+    /// preview's film exposure at `exposureEV`, kept from its last render if that was at it.
+    public func toneGraph(controls: Controls, exposureEV: Double = 0) throws -> ToneGraph {
         guard photo != nil else { preconditionFailure("A tone graph before a photo is open") }
-        if !previewHasExposure(of: controls) {
-            _ = try renderTexture(controls: controls, mode: .preview)
+        if !previewHasExposure(of: controls, exposureEV: exposureEV) {
+            _ = try renderTexture(controls: controls, exposureEV: exposureEV, mode: .preview)
         }
         return ToneGraph(curve: try toneCurve(controls: controls),
                          histogram: try histogram(of: photo!.preview.exposure!.texture))
     }
 
-    /// Whether the preview's last render made its film exposure as `controls` set it, as it keys it.
-    private func previewHasExposure(of controls: Controls) -> Bool {
+    /// Whether the preview's last render made its film exposure as `controls` set it at
+    /// `exposureEV`, as it keys it.
+    private func previewHasExposure(of controls: Controls, exposureEV: Double) -> Bool {
         let preview = photo!.preview
         let keys = Step.keys(for: controls, parameters: parameters(for: controls, mode: .preview),
-                             exposureEV: preview.exposureEV(for: controls))
+                             exposureEV: exposureEV)
         return preview.exposure?.key == keys.exposure
     }
 
@@ -1047,6 +1105,7 @@ public actor Engine {
     private static func exposureParameters(_ parameters: Parameters) -> Parameters {
         var key = filmParameters(parameters)
         let defaults = Parameters()
+        key.filmRender.developmentTime = defaults.filmRender.developmentTime
         key.filmRender.densityCurveGamma = defaults.filmRender.densityCurveGamma
         key.filmRender.dirCouplers = defaults.filmRender.dirCouplers
         key.filmRender.grain = defaults.filmRender.grain
@@ -1068,6 +1127,8 @@ public actor Engine {
         parameters.io.outputColorSpace = outputSpace
         parameters.io.outputCctfEncoding = mode == .export  // the display is colour-managed: linear
         parameters.io.scanFilm = controls.scanFilm
+        parameters.filmRender.developmentTime = controls.filmDevelopmentTime
+        parameters.printRender.developmentTime = controls.paperDevelopmentTime
         parameters.enlarger.printExposure = controls.printExposure
         parameters.enlarger.yFilterShift = controls.yFilterShift
         parameters.enlarger.mFilterShift = controls.mFilterShift

@@ -5,6 +5,10 @@
 # (uv run --isolated: the pinned uv tool install isn't touched), diffs the data against the bundled
 # Resources, runs the engine's tests against that reference data and prints the largest difference
 # per stage. Exits non-zero if a script fails, the data differ or a test fails.
+#
+# The black-and-white stocks aren't from that commit but from tools/black_and_white.py's own: their
+# data is added to the export as that script bundles it, so the rest compares, and their parity
+# tests, which have no reference data from <ref>, are skipped.
 set -u
 ref=${1:?usage: tools/check-upstream.sh <ref>}
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -21,6 +25,10 @@ spektrafilm_python() {
 echo "== Exporting the bundled data from Spektrafilm at $ref"
 if ! spektrafilm_python "$repo/tools/export_tables.py" --out "$work/Resources"; then
     echo "export_tables.py failed at $ref"
+    exit 1
+fi
+if ! uv run --quiet "$repo/tools/black_and_white.py" --resources "$work/Resources"; then
+    echo "black_and_white.py failed"
     exit 1
 fi
 
@@ -51,13 +59,11 @@ SPEKTRA_GOLDEN=$work/golden swift test -c release -Xswiftc -enable-testing --pac
 grep -E '✘|skipped' "$log"
 grep -E 'Test run with' "$log"
 
-echo "== Largest difference per stage (max abs, and the case it's in)"
-grep ': max abs ' "$log" | awk '{
-    label = $0; sub(/: max abs .*/, "", label)
-    where = ""
-    if (label ~ /^(chart|photo|preview|diffusion|qa)-[^ ]+ /) { where = label; sub(/ .*/, "", where); sub(/^[^ ]+ /, "", label) }
-    value = $0; sub(/.*: max abs /, "", value); sub(/[,;].*/, "", value)
-    if (!(label in worst) || value + 0 > worst[label] + 0) { worst[label] = value; worstCase[label] = where }
-} END { for (label in worst) printf "%-44s %-10s %s\n", label, worst[label], worstCase[label] }' | sort
+echo "== Each parity check's worst case, tightest first: headroom (tolerance ÷ measured), measured against tolerance, case"
+grep '^parity' "$log" | awk -F' [|] ' '{
+    key = $2 " | " $4
+    room = ($7 == "inf") ? 1e300 : $7 + 0
+    if (!(key in least) || room < least[key]) { least[key] = room; line[key] = $7 " | " $2 " | " $4 " | " $5 " against " $6 " | " $3 }
+} END { for (key in line) print line[key] }' | sort -t'|' -k1,1g
 
 exit $result

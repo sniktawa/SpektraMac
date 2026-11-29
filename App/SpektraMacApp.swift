@@ -7,6 +7,9 @@ struct SpektraMacApp: App {
     private var model: PhotoModel { delegate.model }
     private var library: LibraryModel { delegate.library }
 
+    // Nothing in `body` reads the controls, as nothing in the window's does (``ContentView``): a
+    // change to them would evaluate the menus and both windows again at every step of a slider
+    // (#386).
     var body: some Scene {
         Window("SpektraMac", id: "main") {
             WorkspaceView()
@@ -14,6 +17,9 @@ struct SpektraMacApp: App {
                 .environment(library)
         }
         .defaultSize(width: 1100, height: 760)
+        // Launched by the UI tests, at its default size and place, which it doesn't keep: a saved
+        // window size changes what the accessibility audit finds (#337).
+        .restorationBehavior(AppDelegate.isUITesting ? .disabled : .automatic)
         .commands {
             // Nothing here prints.
             CommandGroup(replacing: .printItem) {}
@@ -64,19 +70,44 @@ struct SpektraMacApp: App {
                     .keyboardShortcut("v", modifiers: [.command, .shift])
                     .disabled(!library.canPasteEdits)
                 Divider()
-                Button("Rotate Left") { model.rotate(clockwise: false) }
+                Button("Rotate Left") { model.turn(left: 1) }
                     .keyboardShortcut("[", modifiers: .command)
                     .disabled(library.step != .edit || model.photo == nil || model.showsOriginal)
-                Button("Rotate Right") { model.rotate(clockwise: true) }
+                Button("Rotate Right") { model.turn(left: -1) }
                     .keyboardShortcut("]", modifiers: .command)
                     .disabled(library.step != .edit || model.photo == nil || model.showsOriginal)
-                Button("Reset Crop & Rotation") { model.resetFraming() }
-                    .disabled(library.step != .edit || model.photo == nil || model.framing.isIdentity)
+                Menu("Crop Aspect") {
+                    ForEach([CGSize(width: 5, height: 7), CGSize(width: 3, height: 4), CGSize(width: 9, height: 16)], id: \.self) { ratio in
+                        Button("\(Int(ratio.width)) : \(Int(ratio.height))") {
+                            if !model.isCropping { model.beginCropping() }
+                            model.typeCropRatio(ratio)
+                        }
+                    }
+                }
+                .disabled(library.step != .edit || !model.canCrop)
+                Button("Reset Crop & Rotation") { model.restoreWholeFrame() }
+                    .disabled(library.step != .edit || model.photo == nil || model.photo?.framing == .whole)
             }
             // The user guide on GitHub: there's no help book.
             CommandGroup(replacing: .help) {
                 Link("SpektraMac Help", destination: URL(string: "https://github.com/nainajnahO/SpektraMac/blob/main/docs/guide.md")!)
                     .keyboardShortcut("?", modifiers: .command)
+            }
+            // The toolbar's Crop: ⌘K, as in Preview. Off keeps the crop. The turns as Preview's: in
+            // crop mode the part marked turns, otherwise the photo at once.
+            CommandMenu("Image") {
+                Toggle("Crop", isOn: Binding { model.isCropping } set: { crops in
+                    if crops { model.beginCropping() } else { model.endCropping() }
+                })
+                .keyboardShortcut("k")
+                .disabled(!model.canCrop)
+                Divider()
+                Button("Rotate Left") { model.turn(left: 1) }
+                    .keyboardShortcut("l")
+                    .disabled(!model.canTurn)
+                Button("Rotate Right") { model.turn(left: -1) }
+                    .keyboardShortcut("r")
+                    .disabled(!model.canTurn)
             }
             CommandMenu("Preset") {
                 Group {
@@ -96,7 +127,7 @@ struct SpektraMacApp: App {
                         .keyboardShortcut("o", modifiers: [.command, .shift])
                     Button("Export Preset File…") { model.savePreset() }
                     Divider()
-                    Button("Make Default for \(model.filmName)") { model.makeDefaultForFilm() }
+                    MakeDefaultButton(model: model)
                     Button("Restore Factory Defaults") { model.restoreFactoryDefaults() }
                 }
                 .disabled(!model.canUsePresets)
@@ -109,8 +140,20 @@ struct SpektraMacApp: App {
                 .environment(model)
         }
         .defaultSize(width: 420, height: 480)
-        // Window › Log, as the toolbar's Log button.
+        .restorationBehavior(AppDelegate.isUITesting ? .disabled : .automatic)
+        // Window › Log: the Log has no button in the main window.
         .keyboardShortcut("l", modifiers: [.command, .option])
+    }
+}
+
+/// Preset › Make Default for the film, in a view of its own: its title reads the film from the
+/// controls, and read in the scene's body, every step of a slider evaluated the menus and the
+/// windows again (#386), as Print | Film once did the toolbar (``ShowPicker``).
+private struct MakeDefaultButton: View {
+    let model: PhotoModel
+
+    var body: some View {
+        Button("Make Default for \(model.filmName)") { model.makeDefaultForFilm() }
     }
 }
 
@@ -129,16 +172,16 @@ struct ViewCommands: Commands {
                 if model.showsFilm { model.controls.scanFilm = false }
             })
                 .keyboardShortcut("1")
-                .disabled(model.isSlideFilm || model.showsOriginal)
+                .disabled(model.isSlideFilm || model.showsOriginal || model.isCropping)
             Toggle("Film", isOn: Binding { model.showsFilm } set: { _ in
                 if !model.showsFilm { model.controls.scanFilm = true }
             })
                 .keyboardShortcut("2")
-                .disabled(model.showsOriginal)
+                .disabled(model.showsOriginal || model.isCropping)
             Divider()
             ForEach(Array(SettingsCategory.allCases.enumerated()), id: \.element) { index, tab in
                 // Choosing a tab shows the settings, if they're hidden.
-                Toggle(tab == .presets || tab == .crop ? tab.rawValue : "\(tab.rawValue) Settings", isOn: Binding { showsSettings?.wrappedValue == true && category?.wrappedValue == tab } set: { _ in
+                Toggle(tab == .presets ? tab.rawValue : "\(tab.rawValue) Settings", isOn: Binding { showsSettings?.wrappedValue == true && category?.wrappedValue == tab } set: { _ in
                     category?.wrappedValue = tab
                     showsSettings?.wrappedValue = true
                 })
@@ -160,7 +203,7 @@ struct ViewCommands: Commands {
             // switches.
             Toggle("Show Original", isOn: Binding { model.showsOriginal } set: { model.showsOriginal = $0 })
                 .keyboardShortcut("m", modifiers: [])
-                .disabled(model.original == nil)
+                .disabled(model.original == nil || model.isCropping)
             Divider()
         }
     }
@@ -169,7 +212,29 @@ struct ViewCommands: Commands {
 /// Owns the model, so the app can ask before quitting during a save, and keep the settings for the
 /// next launch.
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let model = PhotoModel()
+    /// Launched by the UI tests (`-UITesting YES`), the app starts from the film's defaults, in
+    /// settings of its own emptied at each launch, with its windows at their default size, and
+    /// leaves its photos out of Open Recent: the test build shares the installed app's container,
+    /// and a run leaves its settings as they were (#337).
+    static let isUITesting = UserDefaults.standard.bool(forKey: "UITesting")
+
+    let model: PhotoModel = {
+        guard AppDelegate.isUITesting else { return PhotoModel() }
+        // Nil only for the app's own domain or the global one.
+        let defaults = UserDefaults(suiteName: "UITesting")!
+        defaults.removePersistentDomain(forName: "UITesting")
+        return PhotoModel(defaults: defaults, addsToRecentPhotos: false)
+    }()
+
+    /// The UI tests' audit checks the app in each appearance, whatever the Mac's
+    /// (`-UITestAppearance light` or `dark`): passed as `-AppleInterfaceStyle`, it has no effect.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        switch UserDefaults.standard.string(forKey: "UITestAppearance") {
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        default: break
+        }
+    }
     lazy var library = LibraryModel(photos: model)
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

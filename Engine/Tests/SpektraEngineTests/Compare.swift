@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import SpektraEngine
 
-/// `golden/` at the repository root, written by `tools/golden.py` and not in the repository (about
-/// 550 MB): without it, the parity tests don't run. `SPEKTRA_GOLDEN` names another folder, such as
+/// `golden/` at the repository root, written by `tools/golden.py` and `tools/black_and_white.py`
+/// and not in the repository (about 580 MB): without it, the parity tests don't run. `SPEKTRA_GOLDEN` names another folder, such as
 /// the reference data `tools/check-upstream.sh` makes from another Spektrafilm commit.
 let goldenDirectory = ProcessInfo.processInfo.environment["SPEKTRA_GOLDEN"].map { URL(filePath: $0) }
     ?? URL(filePath: #filePath)
@@ -106,6 +106,36 @@ struct Difference: CustomStringConvertible {
     var description: String {
         String(format: "max abs %.3g, mean abs %.3g, max rel %.3g", maxAbsolute, meanAbsolute, maxRelative)
     }
+}
+
+/// Checks a parity measurement against its tolerance, `measured < tolerance`, with `#expect`, and prints
+/// it as one line:
+///
+///     parity | test | case | check | measured | tolerance | headroom | name value…
+///
+/// The headroom is tolerance ÷ measured: how many times worse the measurement can get before the test
+/// fails. After it come the `also` measurements, which nothing checks. CONTRIBUTING.md lists the lines
+/// tightest first. A failure points at the caller.
+func expectParity(_ measured: Double, below tolerance: Double, _ check: String, case caseName: String = "-",
+                  also: KeyValuePairs<String, Double> = [:], sourceLocation: SourceLocation = #_sourceLocation) {
+    printParity(measured, tolerance, check, caseName, also)
+    #expect(measured < tolerance, "\(check): \(measured), not below \(tolerance)", sourceLocation: sourceLocation)
+}
+
+/// ``expectParity(_:below:_:case:also:sourceLocation:)`` for a tolerance the measurement may reach,
+/// `measured <= tolerance`.
+func expectParity(_ measured: Double, atMost tolerance: Double, _ check: String, case caseName: String = "-",
+                  also: KeyValuePairs<String, Double> = [:], sourceLocation: SourceLocation = #_sourceLocation) {
+    printParity(measured, tolerance, check, caseName, also)
+    #expect(measured <= tolerance, "\(check): \(measured), over \(tolerance)", sourceLocation: sourceLocation)
+}
+
+private func printParity(_ measured: Double, _ tolerance: Double, _ check: String, _ caseName: String,
+                         _ also: KeyValuePairs<String, Double>) {
+    let fields = [Test.current?.name ?? "-", caseName, check,
+                  String(format: "%.3g", measured), String(format: "%.3g", tolerance), String(format: "%.3g", tolerance / measured)]
+        + also.map { "\($0.key) \(String(format: "%.3g", $0.value))" }
+    print((["parity"] + fields).joined(separator: " | "))
 }
 
 /// CIE L*a*b* of `xyz` (Y of white = 1) relative to a white of chromaticity `white`.

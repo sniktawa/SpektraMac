@@ -8,6 +8,7 @@ struct WorkspaceView: View {
     @Environment(\.undoManager) private var undoManager
 
     var body: some View {
+        @Bindable var model = library.photos
         Group {
             switch library.step {
             case .importing: LibraryView()
@@ -21,6 +22,18 @@ struct WorkspaceView: View {
             }
         }
         .frame(minWidth: 820, minHeight: 560)
+        .fileExporter(isPresented: $model.isExportingLUT, item: model.lutFile, contentTypes: [PhotoModel.cubeType],
+                      defaultFilename: model.lutFile?.title) { model.lutExported($0) }
+        // The LUT panel's note, for it alone: the panels below are outside it.
+        .fileDialogMessage(model.lutFile?.message ?? "")
+        .fileExporter(isPresented: $model.isSavingPreset, item: model.presetFile, contentTypes: [.json],
+                      defaultFilename: model.presetFile?.filename) { model.presetSaved($0) }
+        .fileImporter(isPresented: $model.isImportingPreset, allowedContentTypes: [.json]) { result in
+            switch result {
+            case .success(let url): model.openPreset(url)
+            case .failure(let error): model.importFailed(error)
+            }
+        }
         .sheet(item: Bindable(library).groupsSheet) { GroupsSheetView(purpose: $0) }
         // Here rather than in Edit, so pasting edits and presets in Import can be undone too.
         .onChange(of: undoManager, initial: true) { _, undoManager in
@@ -474,7 +487,7 @@ struct ExportView: View {
             let controls = item.controlsPreset.flatMap { try? Controls(preset: $0) } ?? fallback
             let base = (item.name as NSString).deletingPathExtension
             let name = addsFilmName ? "\(base) – \(photos.filmName(of: controls))" : base
-            return PhotoModel.ExportJob(url: url, controls: controls, name: name)
+            return PhotoModel.ExportJob(url: url, controls: controls, exposure: item.savedExposure, name: name)
         }
         result = nil
         Task {
