@@ -64,7 +64,7 @@ private func readings(centreWeighted ev: Double) -> MeteringReadings {
 
 /// Every stored property is reset by exactly
 /// one adjustment, to the defaults it's given: a new control fails here until it's placed in one.
-@Test func everyControlIsResetByOneAdjustment() throws {
+@Test(.tags(.logic)) func everyControlIsResetByOneAdjustment() throws {
     let (defaults, varied) = (Controls(), try variedControls())
     let (defaultValues, variedValues) = (values(defaults), values(varied))
     #expect(controlNames.allSatisfy { defaultValues[$0] != variedValues[$0] }, "the test varies every control")
@@ -99,7 +99,7 @@ private func readings(centreWeighted ev: Double) -> MeteringReadings {
 /// controls it resets, and their own for the stocks, Print | Film and the development times, which
 /// no adjustment resets. A step that changes several groups is named by the stocks first: choosing
 /// a film, even one whose saved defaults set every control, and choosing a paper.
-@Test func undoNamesAreTheGroupsTitles() throws {
+@Test(.tags(.logic)) func undoNamesAreTheGroupsTitles() throws {
     #expect(Controls.Adjustment.allCases.map(\.name) == [
         "Film & Paper", "Exposure", "Lens Diffusion", "Halation", "Couplers", "Grain", "Contrast", "Enlarger", "Vignette", "Burn",
         "Enlarger Diffusion", "Glare", "Scanned Print", "Crop",
@@ -120,7 +120,7 @@ private func readings(centreWeighted ev: Double) -> MeteringReadings {
 }
 
 /// Every stored property has an Undo name of its own group, not the catch-all "Settings".
-@Test func everyControlHasAnUndoName() throws {
+@Test(.tags(.logic)) func everyControlHasAnUndoName() throws {
     let varied = try variedControls()
     for name in controlNames {
         let group = Controls.groupName(changedFrom: Controls(), to: try controls(changing: name, as: varied))
@@ -132,7 +132,7 @@ private func readings(centreWeighted ev: Double) -> MeteringReadings {
 /// Choosing each film sets its target paper if it has one (Double-X, whose profile names none,
 /// the black-and-white print film), develops the film and a paper it set their standard way, and
 /// views exactly the slides directly, leaving every other control as it was.
-@Test func choosingAFilmSetsItsPaperAndViewsSlides() throws {
+@Test(.tags(.logic)) func choosingAFilmSetsItsPaperAndViewsSlides() throws {
     let films = try Profile.stocks().map(Profile.load).map(\.info).filter { $0.stage == .filming }
     #expect(films.count == 22)
     var start = try variedControls()
@@ -160,7 +160,7 @@ private func readings(centreWeighted ev: Double) -> MeteringReadings {
 
 /// A preset edited by hand comes back renderable: numbers clamped to their ranges, a slide set to
 /// print viewed as film, and the names of what changed, in the controls' order.
-@Test func presetsAreMadeRenderable() throws {
+@Test(.tags(.logic)) func presetsAreMadeRenderable() throws {
     let films = try Profile.stocks().map(Profile.load).map(\.info)
     var preset = Controls()
     preset.film = "kodak_kodachrome_64"
@@ -183,7 +183,7 @@ private func readings(centreWeighted ev: Double) -> MeteringReadings {
 /// A preset carries no exposure, as the exposure is the photo's, not the look's: a film's saved
 /// defaults and the settings the app quits with are presets too, so neither moves it. One written
 /// while the exposure was a control has an `exposureEV` key, and still opens, to the same look.
-@Test func presetsCarryNoExposure() throws {
+@Test(.tags(.logic)) func presetsCarryNoExposure() throws {
     var controls = Controls()
     controls.grainSize = 0.5
     let written = try #require(JSONSerialization.jsonObject(with: controls.preset()) as? [String: Any])
@@ -197,7 +197,7 @@ private func readings(centreWeighted ev: Double) -> MeteringReadings {
 /// The exposure is the edit's, beside the look, and in the Exposure group: that group's reset puts
 /// it back with the group's controls, no other group's does, and a change to it is named Exposure,
 /// after the stocks and before the other groups, as the group's own controls are.
-@Test func exposureIsInTheExposureGroup() throws {
+@Test(.tags(.logic)) func exposureIsInTheExposureGroup() throws {
     let (edit, defaults) = (Edit(controls: try variedControls(), exposureEV: 1.5), Edit())
     for adjustment in Controls.Adjustment.allCases {
         let reset = edit.resetting(adjustment, to: defaults)
@@ -215,7 +215,7 @@ private func readings(centreWeighted ev: Double) -> MeteringReadings {
 }
 
 /// The exposure's range is −4…+8 stops, widened to whole stops past a reading outside it.
-@Test func exposureRangeWidensPastReadings() {
+@Test(.tags(.logic)) func exposureRangeWidensPastReadings() {
     #expect(Controls.exposureRange(readings: nil) == -4...8)
     #expect(Controls.exposureRange(readings: readings(centreWeighted: 2)) == -4...8)
     #expect(Controls.exposureRange(readings: readings(centreWeighted: 9.5)) == -4...11)
@@ -225,7 +225,7 @@ private func readings(centreWeighted ev: Double) -> MeteringReadings {
 /// A strip's frames set its control; a strip whose control
 /// changes nothing the controls show has none: the print's while the film shows, and the
 /// saturation's with the couplers off, or on a black-and-white film, which has one layer.
-@Test func stripsFrameTheirControl() throws {
+@Test(.tags(.logic)) func stripsFrameTheirControl() throws {
     let films = try Profile.stocks().map(Profile.load).map(\.info).filter { $0.stage == .filming }
     var controls = Controls()
     #expect(Controls.Strip.allCases.allSatisfy { $0.applies(to: controls, films: films) })

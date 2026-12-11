@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import SpektraEngine
 
-@Test func allProfilesLoad() throws {
+@Test(.tags(.logic)) func allProfilesLoad() throws {
     let stocks = try Profile.stocks()
     #expect(stocks.count == 31)
     var blackAndWhite: [String] = []
@@ -38,7 +38,7 @@ import Testing
     #expect(blackAndWhite == ["kodak_2302", "kodak_doublex", "kodak_trix"])
 }
 
-@Test func unknownCurveModelFailsToLoad() throws {
+@Test(.tags(.logic)) func unknownCurveModelFailsToLoad() throws {
     // Spektrafilm's `dev` has a skewed model too, which no profile uses yet.
     let url = resources.appending(components: "profiles", "kodak_doublex.json")
     let json = try String(contentsOf: url, encoding: .utf8)
@@ -48,7 +48,7 @@ import Testing
 
 /// A profile whose columns aren't what its channel model says fails to load: it used to stop the
 /// app, or be read with development times as dye layers.
-@Test func misdeclaredChannelModelFailsToLoad() throws {
+@Test(.tags(.logic)) func misdeclaredChannelModelFailsToLoad() throws {
     for (stock, declared, misdeclared) in [("kodak_doublex", "bw", "color"), ("kodak_portra_400", "color", "bw")] {
         let url = resources.appending(components: "profiles", "\(stock).json")
         let json = try String(contentsOf: url, encoding: .utf8)
@@ -57,7 +57,7 @@ import Testing
     }
 }
 
-@Test func doubleXMatchesPython() throws {
+@Test(.tags(.logic)) func doubleXMatchesPython() throws {
     let data = try Profile.load("kodak_doublex").data
     #expect(data.developments.map(\.minutes) == [4, 5, 6.5, 9, 12])
     // The standard development, 6.5 minutes: the third column.
@@ -76,7 +76,7 @@ import Testing
 
 /// A black-and-white stock developed for a time is the measured one nearest, the shorter of two
 /// as near, and without a time the middle one; a colour stock, whatever the time, as it is.
-@Test func developmentTimeSelectsTheNearestMeasured() throws {
+@Test(.tags(.logic)) func developmentTimeSelectsTheNearestMeasured() throws {
     let doubleX = try Profile.load("kodak_doublex")
     // The curve at one exposure, for each measured time (the profile's columns).
     let curve = [4: 0.7662824461682298, 5: 0.9201443595503129, 6.5: 1.0957009053913696, 9: 1.382116116572412,
@@ -94,7 +94,7 @@ import Testing
     #expect(portra.developed(minutes: 9).data.densityCurves == portra.data.densityCurves)
 }
 
-@Test func portra400MatchesPython() throws {
+@Test(.tags(.logic)) func portra400MatchesPython() throws {
     let data = try Profile.load("kodak_portra_400").data
     #expect(data.logSensitivity[40] == SIMD3(-0.9824191972671685, -1.0024959892315966, -4.379553426017711))
     #expect(data.densityCurves[128] == SIMD3(0.9538226804904694, 0.9572861189865028, 1.174331579376008))
@@ -108,7 +108,7 @@ import Testing
     #expect(data.baseDensity.filter(\.isNaN).count == 20)
 }
 
-@Test func tablesMatchPython() throws {
+@Test(.tags(.logic)) func tablesMatchPython() throws {
     let tables = try Tables.load()
     #expect(tables.spektrafilmCommit == SpektraEngine.referenceCommit)
     #expect(tables.wavelengths.count == 81 && tables.wavelengths.first == 380 && tables.wavelengths.last == 780)
@@ -134,20 +134,20 @@ import Testing
 
 /// The black-and-white stocks' reference data (tools/black_and_white.py) is from the commit the
 /// engine names for them.
-@Test func blackAndWhiteReferenceDataIsFromItsCommit() throws {
+@Test(.tags(.parity)) func blackAndWhiteReferenceDataIsFromItsCommit() throws {
     struct Manifest: Decodable { let spektrafilmCommit: String }
     let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: goldenFile("manifest-bw.json")))
     #expect(manifest.spektrafilmCommit == SpektraEngine.blackAndWhiteCommit)
 }
 
-@Test func spectraLUTLoads() throws {
+@Test(.tags(.logic)) func spectraLUTLoads() throws {
     let lut = try Tables.loadSpectraLUT()
     #expect(lut.shape == [192, 192, 81])
     #expect(lut.values[(100 * 192 + 50) * 81 + 40] == 0.15576171875)
     #expect(lut.values[(191 * 192 + 0) * 81 + 80] == 8.881092071533203e-06)
 }
 
-@Test func goldenFloat32Loads() throws {
+@Test(.tags(.parity)) func goldenFloat32Loads() throws {
     let array = try golden("chart-kodak_portra_400-kodak_portra_endura", "rgb_out")
     #expect(array.shape == [256, 384, 3])
     #expect(array.values[(200 * 384 + 300) * 3 + 2] == 0.4720475971698761)

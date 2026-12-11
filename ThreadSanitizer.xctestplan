@@ -1,0 +1,35 @@
+{
+  "configurations" : [
+    {
+      "id" : "0BAC6441-AA1B-4BC1-9616-226C4FEECD8A",
+      "name" : "Thread",
+      "options" : {
+        "threadSanitizerEnabled" : true
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "codeCoverage" : false,
+    "defaultTestExecutionTimeAllowance" : 600,
+    "environmentVariableEntries" : [
+      {
+        "key" : "TSAN_OPTIONS",
+        "value" : "halt_on_error=1"
+      }
+    ],
+    "testTimeoutsEnabled" : true
+  },
+  "testTargets" : [
+    {
+      "skippedTags" : {
+        "tags" : [ "picture" ]
+      },
+      "target" : {
+        "containerPath" : "container:SpektraMac.xcodeproj",
+        "identifier" : "5E0000000000000000000055",
+        "name" : "SpektraMacTests"
+      }
+    }
+  ],
+  "version" : 1
+}

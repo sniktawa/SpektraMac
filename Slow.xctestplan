@@ -1,0 +1,26 @@
+{
+  "configurations" : [
+    {
+      "id" : "56CAC164-1200-4599-99C1-379EFE9D9E15",
+      "name" : "Slow",
+      "options" : {
+
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "codeCoverage" : false,
+    "defaultTestExecutionTimeAllowance" : 300,
+    "testTimeoutsEnabled" : true
+  },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:SpektraMac.xcodeproj",
+        "identifier" : "5E0000000000000000000065",
+        "name" : "SpektraMacUITests"
+      }
+    }
+  ],
+  "version" : 1
+}

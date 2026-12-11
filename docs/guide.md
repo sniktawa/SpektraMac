@@ -21,9 +21,9 @@ glow come from how those materials behave rather than from a filter.
 ## Getting started
 
 1. Open a photo with **File › Open…** (⌘O), the **Open…** button, or by dropping it on the window or on SpektraMac's
-   Dock icon. In Finder, **Open With › SpektraMac** opens it too. The photos you've opened are in **File › Open
-   Recent** and the Dock icon's menu. SpektraMac opens anything your Mac can: camera RAW, HEIC, JPEG, TIFF, PNG and
-   more, up to 16,384 pixels on a side (the most the graphics processor takes). A larger photo, such as a stitched
+   Dock icon. In Finder, **Open With › SpektraMac** opens it too. The photos and folders you've opened are in **File ›
+   Open Recent** and the Dock icon's menu. SpektraMac opens anything your Mac can: camera RAW, HEIC, JPEG, TIFF, PNG
+   and more, up to 16,384 pixels on a side (the most the graphics processor takes). A larger photo, such as a stitched
    panorama, is refused with a message saying so. A spinner shows while the first photo opens: a RAW file takes a few
    seconds.
 2. Choose a film in the **Film** tab, and a paper in the **Print** tab.
@@ -32,6 +32,36 @@ glow come from how those materials behave rather than from a filter.
 A RAW file is developed linearly, as Spektrafilm does: no added contrast, curve or tone mapping, and the camera's
 white balance, so the film gets the light the sensor recorded. A new photo opens with the same settings as the last
 one, exposed the same way (see [Exposure](#exposure)), and SpektraMac starts with the settings it had when you quit.
+
+**SpektraMac's folder.** The Open and Save panels start in **Pictures › SpektraMac**, a folder SpektraMac makes for
+itself. Nothing is copied into it: photos open from wherever they are, and you can save anywhere.
+
+**Several photos, or a folder.** **File › Open…** and a drop on the window take several photos at once, or a folder,
+which opens the photos directly in it (not those in its folders). So does **Open With › SpektraMac** in Finder, for
+several photos selected. They're in order of when they were taken, the newest first, until you choose another
+order, and the first one opens; a folder opens on the photo of it you had open last. The others are in a strip of
+thumbnails in the toolbar, between Print | Film and the buttons, with the open photo ringed:
+
+- **Go to another photo:** click its thumbnail, press ← or → with the photo selected, or choose **View › Previous
+  Photo** (⌘[) or **Next Photo** (⌘]). On a keyboard with no bracket keys, the menu shows the keys macOS gives them
+  instead, such as ⌘Ö and ⌘Ä on a Swedish one.
+- **Put them in another order:** choose one in **View › Sort By**: by name, as Finder sorts names, by when they
+  were taken, or by the date they were added to the folder, modified or created. By a date, the newest come first;
+  photos that don't say when they were taken come last, by name. SpektraMac keeps the order you choose for every
+  folder: macOS doesn't tell it the one a folder has in Finder.
+- **See the thumbnails larger:** point at the strip, and those near the pointer grow, down over the photo. The
+  window's title names the photo under the pointer, with its place among them, such as 26 of 121.
+- **Hide the strip:** choose **View › Show Thumbnails**, and again to show it. SpektraMac keeps the choice for the
+  next launch. A window too narrow for the strip leaves it out: the keys and the View menu still go through the
+  photos.
+
+A photo you change keeps its own settings, exposure and crop: go back to it and it's as you left it, after quitting
+SpektraMac too. SpektraMac knows a photo by what its file holds, so it's found again when moved, renamed or copied,
+and a file changed in another app counts as a new photo. Your photos themselves are never changed: the edits are kept
+in SpektraMac's own storage. A photo you've only looked at takes the settings of the photo you came from each time it
+opens, as shot and uncropped. Opening other photos replaces the ones in the strip. **File › Open Recent** lists the
+photos and folders you opened by name, not the photos in a folder. In crop mode the strip is hidden, and while a photo
+saves it's greyed out.
 
 ## The window
 
@@ -140,10 +170,11 @@ until you move or resize it. A fine grid shows while the photo turns.
 **Finishing.**
 
 - **Done** (the Crop button, once something has changed) keeps the crop.
-- **Reset** shows all of the photo again, unturned.
+- **Reset** marks all of the photo again, unturned and unstraightened. You stay in crop mode: Done keeps that, or
+  mark another crop.
 - **Cancel** (Esc) leaves the photo as it was.
 
-A crop you keep or reset is one step to undo. The photo is saved, shared and copied as cropped. The crop is the
+A crop you keep is one step to undo. The photo is saved, shared and copied as cropped. The crop is the
 photo's own: the next photo opens whole, and a preset or a film's defaults holds none.
 
 **VoiceOver.** In crop mode VoiceOver finds each edge of the frame as a slider, in pixels from its side of the photo;
@@ -351,7 +382,8 @@ Stray light over the print as you look at it, which lifts the blacks a little, a
 
 ## Saving
 
-**File › Save…** (⌘S) renders the photo at full resolution with every effect and saves it. The Save sheet suggests
+**File › Save…** (⌘S), or **Save…** under the toolbar's **…** button, renders the photo at full resolution with
+every effect and saves it. The Save sheet suggests
 the photo's name with the film in it, so it doesn't replace the original by accident. Choose the format in its format
 menu, or type its extension:
 
@@ -373,8 +405,8 @@ copyright. It also records the edit:
 - **Keywords:** the film, the paper and SpektraMac, after the photo's own.
 - **XMP:** every setting, under `spektramac:`.
 
-**Share and Copy.** The toolbar's **Share** button sends the finished photo to Messages, Mail, Photos, AirDrop and
-more, and **Edit › Copy** (⌘C) copies it. Each is a JPEG at full resolution with the metadata above, as Save makes
+**Share and Copy.** **Share**, under the toolbar's **…** button, sends the finished photo to Messages, Mail, Photos,
+AirDrop and more, and **Edit › Copy** (⌘C) copies it. Each is a JPEG at full resolution with the metadata above, as Save makes
 one, rendered when it's sent, so it can take a few seconds.
 
 ## Presets and film defaults
@@ -420,6 +452,7 @@ The exposure is the Exposure slider's offset.
 | Show or hide the settings | ⌃⌘I |
 | Zoom in, out, to fit | ⌘+, ⌘−, ⌘0 |
 | Show the original | M |
+| Previous, next photo | ⌘[, ⌘] (or ←, → on the photo) |
 | Crop, and keep the crop | ⌘K, or C |
 | Leave crop mode with the photo as it was | Esc |
 | Rotate left, right | ⌘L, ⌘R |

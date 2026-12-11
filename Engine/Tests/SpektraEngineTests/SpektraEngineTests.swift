@@ -1,7 +1,7 @@
 import Testing
 @testable import SpektraEngine
 
-@Test func gpuRoundTripIsBitExact() throws {
+@Test(.tags(.parity)) func gpuRoundTripIsBitExact() throws {
     let gpu = try GPU()
     // The photo's final output has negative values and a wide range: a good bit-pattern check.
     let image = try golden("photo-kodak_portra_400-kodak_portra_endura", "rgb_out")
@@ -18,14 +18,14 @@ import Testing
     }
 }
 
-@Test func reservedMemoryIsKeptWhileItFits() throws {
+@Test(.tags(.logic)) func reservedMemoryIsKeptWhileItFits() throws {
     let gpu = try GPU()
     let reserved = try #require(gpu.reservedMemory(width: 600, height: 400))
     #expect(gpu.reservedMemory(width: 300, height: 200, keeping: reserved) === reserved)
     #expect(gpu.reservedMemory(width: 1200, height: 800, keeping: reserved) !== reserved)
 }
 
-@Test func deltaE2000MatchesColourScience() {
+@Test(.tags(.logic)) func deltaE2000MatchesColourScience() {
     // Sharma, Wu & Dalal (2005) test pairs; references from colour.delta_E(method="CIE 2000").
     let cases: [(SIMD3<Double>, SIMD3<Double>, Double)] = [
         (SIMD3(50, 2.6772, -79.7751), SIMD3(50, 0, -82.7485), 2.0424596801565738),

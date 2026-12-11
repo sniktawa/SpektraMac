@@ -31,7 +31,7 @@ private func writePNG(_ pixels: [UInt8], width: Int, height: Int) throws -> URL 
 @Suite(.serialized) struct PhotoOpeningTests {}
 
 extension PhotoOpeningTests {
-    @Test func photoDecodesRendersAndDisplays() async throws {
+    @Test(.tags(.logic)) func photoDecodesRendersAndDisplays() async throws {
         // Mid grey and pure red, side by side.
         let url = try writePNG([128, 128, 128, 255, 0, 0], width: 2, height: 1)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -56,7 +56,7 @@ extension PhotoOpeningTests {
 /// TIFFs, which reach Core Image through ImageIO, decode as Core Image reads them from the file,
 /// upright: a 16-bit Adobe RGB one and an untagged 8-bit one, both turned by their EXIF
 /// orientation (6: rotate 90° clockwise).
-@Test(arguments: [(16, true), (8, false)])
+@Test(.tags(.logic), arguments: [(16, true), (8, false)])
 func tiffDecodesAsCoreImageReadsIt(bits: Int, tagged: Bool) throws {
     let (width, height) = (3, 2)
     let values = (0..<(width * height * 3)).map { $0 * 3000 + 500 }
@@ -88,7 +88,7 @@ extension PhotoOpeningTests {
     /// that scaled down as the preview was made before (Core Image's Lanczos from the CPU copy), to the
     /// preview's size, a reduced render's and a thumbnail's, each at the exposure the chain meters
     /// it at. A Display P3 8-bit PNG and 16-bit TIFF larger than the preview, and the synthetic DNG.
-    @Test(arguments: ["png", "tif", "dng"])
+    @Test(.tags(.parity), arguments: ["png", "tif", "dng"])
     func openRendersTheDecodedPhoto(format: String) async throws {
         let url: URL
         if format == "dng" {
@@ -144,7 +144,7 @@ extension PhotoOpeningTests {
 
     /// What the screen shows is the render, upright, in 8-bit sRGB (within a unit of rounding), and
     /// scaled down to fit `maxPixels`.
-    @Test func displayShowsTheRender() async throws {
+    @Test(.tags(.parity)) func displayShowsTheRender() async throws {
         let image = try SpektraEngineTests.golden("photo-kodak_portra_400-kodak_portra_endura", "rgb_in").image
         let engine = try Engine()
         _ = try await engine.open(image.ciImage)
@@ -174,7 +174,7 @@ extension PhotoOpeningTests {
 
     /// The synthetic DNG `tools/golden.py` writes (camera RGB = linear sRGB): developed linearly, its
     /// grey patches keep their raw values, which grey keeps in BT.2020 too. Then it renders.
-    @Test func rawDecodesLinearlyAndRenders() async throws {
+    @Test(.tags(.parity)) func rawDecodesLinearlyAndRenders() async throws {
         let url = try goldenFile("raw", "patches.dng")
         let image = try RGBImage(contentsOf: url)
         #expect(image.width == 512 && image.height == 256)
@@ -195,7 +195,7 @@ extension PhotoOpeningTests {
 
     /// The preview's parameters are Python's `digest_params` with `preview_mode`, and its image is
     /// down-sized to the app's preview size, 1600 px on the long side.
-    @Test func previewMatchesPython() async throws {
+    @Test(.tags(.parity)) func previewMatchesPython() async throws {
         var parameters = try GoldenCase("photo-kodak_portra_400-kodak_portra_endura").params
         parameters.applyPreviewMode()
         #expect(parameters == (try GoldenCase("preview-kodak_portra_400-kodak_portra_endura").params))
@@ -216,7 +216,7 @@ extension PhotoOpeningTests {
 /// parameters for the preview case, are Python's digested ones once the cases' own choices are
 /// applied: sRGB input with its CCTF, encoded sRGB output (export has the encoding already), and no
 /// grain or glare (`deactivate_stochastic_effects`).
-@Test(arguments: goldenCases.filter { !$0.hasPrefix("chart") })
+@Test(.tags(.parity), arguments: goldenCases.filter { !$0.hasPrefix("chart") })
 func controlsDigestLikePython(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     var controls = Controls()
@@ -242,7 +242,7 @@ func controlsDigestLikePython(caseName: String) throws {
 /// The effect sliders set their Spektrafilm parameters (over the film's own halation preset and
 /// coupler strengths, which stay), the burn its own, and nothing else; print contrast turns the
 /// curve morph on.
-@Test func effectControlsSetTheirParameters() throws {
+@Test(.tags(.logic)) func effectControlsSetTheirParameters() throws {
     var controls = Controls()
     controls.highlightBoost = 3
     controls.preflash = 0.02
@@ -298,7 +298,7 @@ func controlsDigestLikePython(caseName: String) throws {
 
 /// The pickers' lists: Spektrafilm's `FilmStocks` and `PrintPapers` with its black-and-white
 /// stocks, and every film's target print among the papers.
-@Test func stockLists() throws {
+@Test(.tags(.logic)) func stockLists() throws {
     let engine = try Engine()
     #expect(engine.films.count == 22 && engine.papers.count == 9)
     let papers = Set(engine.papers.map(\.stock))
@@ -306,7 +306,7 @@ func controlsDigestLikePython(caseName: String) throws {
 }
 
 /// A simulation reusing another's tables (``SimulationCache``) renders exactly what a fresh one does.
-@Test func cachedSimulationMatchesFresh() throws {
+@Test(.tags(.parity)) func cachedSimulationMatchesFresh() throws {
     let golden = try GoldenCase("photo-kodak_portra_400-kodak_portra_endura")
     let (gpu, tables) = (try GPU(), try Tables.load())
     let (film, print) = (try Profile.load(golden.film), try golden.printProfile())
@@ -325,7 +325,7 @@ func controlsDigestLikePython(caseName: String) throws {
 /// A render from reserved memory, whose textures hold what the last render left there, is
 /// exactly a render from fresh (zeroed) memory: every kernel writes its whole output. Grain and
 /// glare on, so their kernels run too.
-@Test(arguments: goldenCases)
+@Test(.tags(.parity), arguments: goldenCases)
 func reservedMemoryRendersMatchFresh(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     var parameters = golden.params
@@ -347,7 +347,7 @@ func reservedMemoryRendersMatchFresh(caseName: String) throws {
 extension PhotoOpeningTests {
     /// A render that starts from the last render's steps is exactly a render from scratch, through
     /// a run of control changes in every mode. (Opening the photo again forgets the steps.)
-    @Test func cachedRendersMatchFresh() async throws {
+    @Test(.tags(.parity)) func cachedRendersMatchFresh() async throws {
         let image = try SpektraEngineTests.golden("photo-kodak_portra_400-kodak_portra_endura", "rgb_in").image
         let (engine, fresh) = (try Engine(), try Engine())
         _ = try await engine.open(image.ciImage)
@@ -377,7 +377,7 @@ extension PhotoOpeningTests {
     /// The engine's render, in steps from the photo kept on the GPU, is exactly the parity-tested
     /// chain from the image, grain and auto-exposure included: at the exposure Spektrafilm meters
     /// the image at.
-    @Test func engineRenderIsTheChain() async throws {
+    @Test(.tags(.parity)) func engineRenderIsTheChain() async throws {
         let image = try SpektraEngineTests.golden("photo-kodak_portra_400-kodak_portra_endura", "rgb_in").image
         let controls = Controls()
         let (film, paper) = (try Profile.load(controls.film), try Profile.load(controls.paper))
@@ -400,7 +400,7 @@ extension PhotoOpeningTests {
 /// and the edit's record, and read back colour-managed as the colours written: a grey and a red block,
 /// Display P3 0.5 and (1, 0, 0), against colour-science's linear BT.2020 for the stored integers; and a NaN
 /// pixel (outside the colour model) as black.
-@Test(arguments: [UTType.tiff, .png, .jpeg])
+@Test(.tags(.logic), arguments: [UTType.tiff, .png, .jpeg])
 func exportWritesProfileAndMetadata(type: UTType) throws {
     let directory = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -495,7 +495,7 @@ func exportWritesProfileAndMetadata(type: UTType) throws {
 /// Saved files store what they stored when saving converted the floats on the CPU, with vImage:
 /// the GPU's integers are vImage's conversions, 16- and 8-bit, on values either side of every
 /// rounding boundary, across [0, 1], and outside it (NaN, infinities, negatives, over 1).
-@Test func savedIntegersAreVImagesConversion() throws {
+@Test(.tags(.logic)) func savedIntegersAreVImagesConversion() throws {
     var values: [Float] = [.nan, -.nan, .infinity, -.infinity, -1, -0.0, 0, 1, 1.5, 1e30]
     for (levels, maximum) in [(65536, Float(65535)), (256, 255)] {
         for level in 0..<levels {
@@ -534,7 +534,7 @@ func exportWritesProfileAndMetadata(type: UTType) throws {
 
 extension PhotoOpeningTests {
     /// A cancelled render stops encoding kernels and throws.
-    @Test func renderStopsWhenCancelled() async throws {
+    @Test(.tags(.logic)) func renderStopsWhenCancelled() async throws {
         let engine = try Engine()
         _ = try await engine.open(RGBImage(width: 2000, height: 2000, pixels: [Float](repeating: 0.18, count: 2000 * 2000 * 3)).ciImage)
         let render = Task { try await engine.render(controls: Controls(), mode: .full) }
@@ -544,7 +544,7 @@ extension PhotoOpeningTests {
 
     /// A photo over ``Engine/maxSide`` on a side is refused, saying why, and the open photo stays
     /// open. A canvas narrowed to 2 px still gets a render at least 1 px on a side.
-    @Test func photoOverTheTextureLimitIsRefused() async throws {
+    @Test(.tags(.logic)) func photoOverTheTextureLimitIsRefused() async throws {
         let url = try writePNG([UInt8](repeating: 128, count: 64 * 4 * 3), width: 64, height: 4)
         defer { try? FileManager.default.removeItem(at: url) }
         let engine = try Engine()
@@ -558,7 +558,7 @@ extension PhotoOpeningTests {
     }
 
     /// A render adds its command buffers' GPU time to the engine's total, for the app's Log graph.
-    @Test func renderingAddsUpGPUTime() async throws {
+    @Test(.tags(.logic)) func renderingAddsUpGPUTime() async throws {
         let url = try writePNG([UInt8](repeating: 128, count: 64 * 4 * 3), width: 64, height: 4)
         defer { try? FileManager.default.removeItem(at: url) }
         let engine = try Engine()
@@ -570,7 +570,7 @@ extension PhotoOpeningTests {
 }
 
 /// Every number of the controls, a diffusion filter's too, has a range, which holds its default.
-@Test func everyControlHasARange() {
+@Test(.tags(.logic)) func everyControlHasARange() {
     func numbers(in value: Any) -> Int {
         Mirror(reflecting: value).children.reduce(0) { $0 + ($1.value is Double ? 1 : numbers(in: $1.value)) }
     }
@@ -579,7 +579,7 @@ extension PhotoOpeningTests {
 }
 
 /// The values from #189 that stopped the engine or rendered black come within range.
-@Test func presetValuesAreClampedToTheirRanges() {
+@Test(.tags(.logic)) func presetValuesAreClampedToTheirRanges() {
     var controls = Controls()
     controls.printContrast = 0
     controls.cameraDiffusion.spatialScale = 1e20
@@ -595,7 +595,7 @@ extension PhotoOpeningTests {
 extension PhotoOpeningTests {
     /// Those values, clamped, render a photo with every effect without stopping the engine, and
     /// without NaN or black.
-    @Test func clampedPresetValuesRender() async throws {
+    @Test(.tags(.logic)) func clampedPresetValuesRender() async throws {
         var controls = Controls()
         controls.printContrast = 0
         controls.cameraDiffusion.active = true
@@ -612,7 +612,7 @@ extension PhotoOpeningTests {
 }
 
 /// A preset written and read back is the same controls; its JSON names them plainly.
-@Test func presetRoundTrip() throws {
+@Test(.tags(.logic)) func presetRoundTrip() throws {
     var controls = Controls()
     controls.film = "kodak_vision3_500t"
     controls.paper = "kodak_2383"
@@ -656,7 +656,7 @@ extension PhotoOpeningTests {
     /// in sRGB as the LUT is (the app's own renders are Display P3). Within a quarter of an 8-bit
     /// level (measured: 3.7e-4): the photo's render still runs its blurs, through half-float
     /// intermediates. Its `.cube` is the comments, the title, the size and the entries, red fastest.
-    @Test func lutEntriesAreUniformRenders() async throws {
+    @Test(.tags(.logic)) func lutEntriesAreUniformRenders() async throws {
         let size = 5
         let exposureEV = 0.7
         var controls = Controls()
@@ -717,7 +717,7 @@ extension PhotoOpeningTests {
     /// each layer's histogram is all in the bin of the curve's film exposure there. The print
     /// exposure adds its log₁₀ to the paper's exposure and the contrasts leave that alone, as the
     /// graph's handles take it.
-    @Test func toneGraphIsTheRenderOfAGrey() async throws {
+    @Test(.tags(.logic)) func toneGraphIsTheRenderOfAGrey() async throws {
         let e: Float = 1
         var controls = Controls()
         controls.halation = false
@@ -772,7 +772,7 @@ extension PhotoOpeningTests {
     /// own curve for it, for each colour and the neutral one, across the tones the graph shows:
     /// within 0.02 of the print's brightness, the error of looking it up between the ramp's greys
     /// where the curve is steepest (measured: 0.013).
-    @Test func predictedToneCurveIsTheEnginesCurve() async throws {
+    @Test(.tags(.logic)) func predictedToneCurveIsTheEnginesCurve() async throws {
         var rendered = Controls()
         rendered.printExposure = 1.2
         rendered.printContrast = 0.9
@@ -797,7 +797,7 @@ extension PhotoOpeningTests {
     /// The burned curve is a burned render of a grey: a uniform photo burns uniformly, by the mask
     /// of its exposure, so each colour of its print is the burned curve's at its grey of the ramp
     /// (measured: within 7e-4).
-    @Test func burnedToneCurveIsABurnedRender() async throws {
+    @Test(.tags(.logic)) func burnedToneCurveIsABurnedRender() async throws {
         let e: Float = 1
         var controls = Controls()
         controls.halation = false
@@ -849,7 +849,7 @@ extension PhotoOpeningTests {
 
     /// Every film on its paper (slides scanned), Portra 400 on every paper, and Double-X, which
     /// has one layer, on a colour paper.
-    @Test func everyStockRendersFinite() async throws {
+    @Test(.tags(.logic)) func everyStockRendersFinite() async throws {
         let engine = try Engine()
         _ = try await engine.open(Self.ramp())
         let films = engine.films.map { Controls().choosing(film: $0.stock, from: engine.films) }
@@ -870,7 +870,7 @@ extension PhotoOpeningTests {
     /// A black-and-white film's grain is grey, printed on the black-and-white print film or viewed
     /// itself, with the halation and glare on too: the grain of the two channels its one layer is
     /// copied into (``Profile``) never reaches the image.
-    @Test func blackAndWhiteGrainIsGrey() async throws {
+    @Test(.tags(.logic)) func blackAndWhiteGrainIsGrey() async throws {
         let engine = try Engine()
         // Metered as Spektrafilm meters it, as the numbers below were measured.
         let metered = try await engine.open(Self.ramp()).metering.ev[MeteringMark.centreWeighted.rawValue]!
@@ -897,7 +897,7 @@ extension PhotoOpeningTests {
     /// Double-X on the black-and-white print film, at each time either was measured developed
     /// for: finite, each a different image, and the standard time's the one no time gives. A
     /// colour film on a colour paper renders the same whatever the times.
-    @Test func everyDevelopmentTimeRenders() async throws {
+    @Test(.tags(.logic)) func everyDevelopmentTimeRenders() async throws {
         let engine = try Engine()
         _ = try await engine.open(Self.ramp())
         #expect(engine.developmentTimes(of: "kodak_doublex", asking: nil)?.measured == [4, 5, 6.5, 9, 12])
@@ -935,7 +935,7 @@ extension PhotoOpeningTests {
     /// Each control in ``Controls/ranges`` at each end and the exposure 12 stops under and over, then
     /// every one at its lower end at once and at its upper end, with both diffusion filters and the
     /// burn on: finite, and not black.
-    @Test func controlsAtTheirEndsRender() async throws {
+    @Test(.tags(.logic)) func controlsAtTheirEndsRender() async throws {
         let engine = try Engine()
         _ = try await engine.open(Self.ramp())
         var base = Controls()
@@ -973,7 +973,7 @@ extension PhotoOpeningTests {
     /// Photos at the edge of what opens: 1 × 1, 1 × 40 and 40 × 1, black, white, very bright,
     /// negative, nearly 0, and one with a NaN and an infinite pixel; with the default settings and
     /// with both diffusion filters on.
-    @Test func awkwardPhotosRenderFinite() async throws {
+    @Test(.tags(.logic)) func awkwardPhotosRenderFinite() async throws {
         var broken = [Float](repeating: 0.18, count: 8 * 8 * 3)
         broken[0] = .nan
         broken[100] = .infinity
@@ -1005,7 +1005,7 @@ extension PhotoOpeningTests {
     /// in Python, where it's flat too. A 1 × 1 photo's single pixel is the whole frame, so its grain
     /// is one random draw, but of about 10⁹ particles: with the fixed seed it lands 0.2 % under
     /// 300 × 200's, about where it does with grain off (0.1 %), well inside the same 1 %.
-    @Test(arguments: ["defaults", "grain off", "lens diffusion", "enlarger diffusion"])
+    @Test(.tags(.logic), arguments: ["defaults", "grain off", "lens diffusion", "enlarger diffusion"])
     func greyKeepsItsToneAtEverySize(setting: String) async throws {
         var controls = Controls()
         controls.grain = setting != "grain off"

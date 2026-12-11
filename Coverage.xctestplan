@@ -1,0 +1,40 @@
+{
+  "configurations" : [
+    {
+      "id" : "04494097-2D41-42FC-8AF0-FB8D1AD06AD9",
+      "name" : "Coverage",
+      "options" : {}
+    }
+  ],
+  "defaultOptions" : {
+    "codeCoverage" : true,
+    "defaultTestExecutionTimeAllowance" : 600,
+    "environmentVariableEntries" : [
+      {
+        "key" : "SPEKTRA_GOLDEN_REQUIRED",
+        "value" : "1"
+      }
+    ],
+    "testTimeoutsEnabled" : true
+  },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:Engine",
+        "identifier" : "SpektraEngineTests",
+        "name" : "SpektraEngineTests"
+      }
+    },
+    {
+      "skippedTags" : {
+        "tags" : [ "picture" ]
+      },
+      "target" : {
+        "containerPath" : "container:SpektraMac.xcodeproj",
+        "identifier" : "5E0000000000000000000055",
+        "name" : "SpektraMacTests"
+      }
+    }
+  ],
+  "version" : 1
+}
