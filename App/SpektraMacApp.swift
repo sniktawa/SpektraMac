@@ -109,8 +109,9 @@ struct AppCommands: Commands {
             Button("Copy Some Edits…") { library.groupsSheet = .copy }
                 .keyboardShortcut("c", modifiers: [.command, .shift, .option])
                 .disabled(!library.canCopyEdits)
+            // ⌘P: nothing here prints. ⌘C on the photo or the grid copies them (Edit › Copy).
             Button("Paste Edits") { library.pasteEdits() }
-                .keyboardShortcut("v", modifiers: [.command, .shift])
+                .keyboardShortcut("p", modifiers: .command)
                 .disabled(!library.canPasteEdits)
             Divider()
             Button("Rotate Left") { model.turn(left: 1) }

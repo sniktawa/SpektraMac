@@ -221,6 +221,11 @@ struct LibraryView: View {
             return .handled
         }
         .onDeleteCommand { library.remove(library.selection) }
+        // Edit › Copy (⌘C) on the grid copies the selected photo's edits, for Photo › Paste Edits (⌘P).
+        .onCopyCommand {
+            library.copyEdits()
+            return []
+        }
     }
 
     /// Click selects one, ⌘-click adds or removes, ⇧-click selects the run from the last one clicked.
