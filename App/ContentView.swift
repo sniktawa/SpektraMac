@@ -71,10 +71,8 @@ struct ContentView: View {
         }
     }
 
-    /// ⌘C on the photo: copies its edits (``LibraryModel/copyEdits(_:)``), and gives the finished
-    /// photo for the clipboard, if there is one.
-    private func copyEditsAndPhoto() -> [NSItemProvider] {
-        library.copyEdits()
+    /// ⌘C on the photo: the finished photo for the clipboard, if there is one.
+    private func finishedPhotoToCopy() -> [NSItemProvider] {
         guard let finished = model.finishedPhoto else { return [] }
         let provider = NSItemProvider()
         provider.register(finished)
@@ -100,9 +98,9 @@ struct ContentView: View {
                 default: break
                 }
             }
-            // Edit › Copy (⌘C) on the photo copies its edits, for Photo › Paste Edits (⌘P), and puts
-            // the finished photo on the clipboard as before, as Share sends it.
-            .onCopyCommand { copyEditsAndPhoto() }
+            // Edit › Copy (⌘C) with the keyboard on the photo puts the finished photo on the
+            // clipboard, as Share sends it. The menu's command copies the edits (``AppCommands``).
+            .onCopyCommand { finishedPhotoToCopy() }
             .modifier(WindowTitle(status: status))
             .toolbar { windowToolbar }
             // No toolbar background, so the inspector's glass is even to the top: macOS draws one for

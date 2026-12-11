@@ -52,9 +52,51 @@ struct AppCommands: Commands {
         }
     }
 
+    /// Text is being typed: a field has the keyboard, in the window or a panel. Cut, Copy, Paste and
+    /// Select All are the field's then.
+    private var isTyping: Bool { NSApp.keyWindow?.firstResponder is NSText }
+
+    /// Sends one of the Edit menu's own actions to whatever has the keyboard, as the menu did.
+    private func send(_ action: Selector) {
+        NSApp.sendAction(action, to: nil, from: nil)
+    }
+
     var body: some Commands {
         // Nothing here prints.
         CommandGroup(replacing: .printItem) {}
+        // Edit › Copy and Paste, for a photo's edits wherever the keyboard is: on the photo, a
+        // slider just moved, the filmstrip or the grid. While text is typed they're the field's, as
+        // Cut and Select All are. Copy still puts the finished photo on the clipboard from the
+        // photo in Edit (``ContentView``'s `onCopyCommand`).
+        CommandGroup(replacing: .pasteboard) {
+            Button("Cut") { send(#selector(NSText.cut(_:))) }
+                .keyboardShortcut("x", modifiers: .command)
+            Button("Copy") {
+                if isTyping {
+                    send(#selector(NSText.copy(_:)))
+                } else {
+                    library.copyEdits()
+                    send(#selector(NSText.copy(_:)))
+                }
+            }
+            .keyboardShortcut("c", modifiers: .command)
+            Button("Paste") {
+                if isTyping {
+                    send(#selector(NSText.paste(_:)))
+                } else {
+                    library.pasteEdits()
+                }
+            }
+            .keyboardShortcut("v", modifiers: .command)
+            Button("Select All") {
+                if isTyping {
+                    send(#selector(NSText.selectAll(_:)))
+                } else if library.step == .importing {
+                    library.selection = Set(library.shownItems.map(\.id))
+                }
+            }
+            .keyboardShortcut("a", modifiers: .command)
+        }
         CommandGroup(after: .newItem) {
             Button("Import Photos…", systemImage: "plus") { library.presentImport() }
                 .keyboardShortcut("o", modifiers: .command)
@@ -109,7 +151,7 @@ struct AppCommands: Commands {
             Button("Copy Some Edits…") { library.groupsSheet = .copy }
                 .keyboardShortcut("c", modifiers: [.command, .shift, .option])
                 .disabled(!library.canCopyEdits)
-            // ⌘P: nothing here prints. ⌘C on the photo or the grid copies them (Edit › Copy).
+            // ⌘P: nothing here prints. Edit › Paste (⌘V) pastes them too, and Edit › Copy (⌘C) copies.
             Button("Paste Edits") { library.pasteEdits() }
                 .keyboardShortcut("p", modifiers: .command)
                 .disabled(!library.canPasteEdits)
