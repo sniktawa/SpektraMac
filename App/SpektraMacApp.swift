@@ -96,6 +96,8 @@ struct AppCommands: Commands {
                 .keyboardShortcut(.rightArrow, modifiers: .command)
                 .disabled(library.step != .edit)
             Divider()
+            CullCommands(library: library)
+            Divider()
             Button("Copy Edits") { library.copyEdits() }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
                 .disabled(!library.canCopyEdits)
