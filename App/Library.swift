@@ -103,7 +103,7 @@ final class LibraryModel {
     /// What the Open Project panel takes: a project file as macOS itself types one, by its extension
     /// alone, which isn't the type above (that one says it's JSON, and the panel greyed projects
     /// out for not matching it), with the type above and plain JSON files.
-    static let openableProjectTypes = [UTType(filenameExtension: projectExtension), projectType, .json].compactMap { $0 }
+    static let openableProjectTypes: [UTType] = [UTType(filenameExtension: projectExtension), projectType, UTType.json].compactMap { $0 }
 
     var step: WorkflowStep = .importing
     private(set) var projectName = "Default Project"
