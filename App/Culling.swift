@@ -78,7 +78,7 @@ extension LibraryModel {
     /// Whether the culling filters show `item`.
     func cullFiltersShow(_ item: LibraryItem) -> Bool {
         item.stars >= minimumRating && flagFilter.shows(item.flag)
-            && (labelFilter.isEmpty || item.label.map(labelFilter.contains) == true)
+            && (labelFilter.isEmpty || item.label.map { labelFilter.contains($0) } == true)
     }
 
     func clearCullFilters() {

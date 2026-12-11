@@ -171,7 +171,7 @@ final class LibraryModel {
         case .edited: items.filter(\.isEdited)
         case .unedited: items.filter { !$0.isEdited }
         }
-        let filtered = isFilteringByCull ? byEdit.filter(cullFiltersShow) : byEdit
+        let filtered = isFilteringByCull ? byEdit.filter { cullFiltersShow($0) } : byEdit
         return switch sort {
         case .importDate: filtered.sorted { ($0.importDate, $0.name) < ($1.importDate, $1.name) }
         case .name: filtered.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
