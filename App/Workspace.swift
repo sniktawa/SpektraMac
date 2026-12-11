@@ -105,6 +105,9 @@ struct LibraryView: View {
     @State private var isDropTargeted = false
     /// The photo a ⇧-click selects the run from: the last one clicked.
     @State private var selectionAnchor: LibraryItem.ID?
+    /// The grid has the keyboard: for the culling keys, ⌘A, ⌘C, Return and Delete. It takes it as
+    /// Import shows and at a click on a photo, as nothing in the grid takes it otherwise.
+    @FocusState private var gridHasKeyboard: Bool
     @AppStorage("exportScope") private var exportScope = ExportView.Scope.edited.rawValue
 
     var body: some View {
@@ -195,6 +198,7 @@ struct LibraryView: View {
                                 } else {
                                     select(item, in: shown, modifiers: event?.modifierFlags ?? [])
                                 }
+                                gridHasKeyboard = true
                             }
                             .contextMenu { menu(for: item) }
                             .id(item.id)
@@ -209,6 +213,10 @@ struct LibraryView: View {
             }
         }
         .background(.black.opacity(0.03))
+        .focusable()
+        .focusEffectDisabled()
+        .focused($gridHasKeyboard)
+        .onAppear { gridHasKeyboard = true }
         .onKeyPress(characters: ["a"]) { press in
             guard press.modifiers == .command else { return .ignored }
             library.selection = Set(shown.map(\.id))
