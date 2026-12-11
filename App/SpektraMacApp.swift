@@ -97,6 +97,11 @@ struct AppCommands: Commands {
                 .disabled(library.step != .edit)
             Divider()
             CullCommands(library: library)
+            Button("AI Cull…", systemImage: "sparkles") {
+                library.go(to: .importing)
+                library.showsAICull = true
+            }
+            .disabled(library.items.isEmpty)
             Divider()
             Button("Copy Edits") { library.copyEdits() }
                 .keyboardShortcut("c", modifiers: [.command, .shift])

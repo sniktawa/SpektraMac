@@ -41,6 +41,8 @@ struct LibraryItem: Codable, Identifiable, Hashable {
     var rating: Int?
     var flag: Flag?
     var label: ColorLabel?
+    /// How AI Cull scored it, 0 to 1 (AICull.swift): nil until it has.
+    var aiScore: Double?
 
     var savedExposure: ProjectExposure {
         if let exposure { return exposure }
@@ -91,7 +93,7 @@ final class LibraryModel {
     }
 
     enum Sort: String, CaseIterable, Identifiable {
-        case importDate = "Import Date", name = "File Name"
+        case importDate = "Import Date", name = "File Name", aiScore = "AI Score"
         var id: Self { self }
     }
 
@@ -128,6 +130,9 @@ final class LibraryModel {
 
     let photos: PhotoModel
     let presets = PresetLibrary()
+    /// AI Cull's run over the photos (AICull.swift), and whether its sheet is up.
+    let aiCull = AICull()
+    var showsAICull = false
     /// The edits Copy Edits took, for Paste.
     var copiedEdits: (controls: Controls, exposure: ProjectExposure, groups: Set<PhotoModel.Adjustment>)?
     /// The Copy Edits or Save Preset sheet, while it's up.
@@ -175,6 +180,11 @@ final class LibraryModel {
         return switch sort {
         case .importDate: filtered.sorted { ($0.importDate, $0.name) < ($1.importDate, $1.name) }
         case .name: filtered.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        // The best first, and those AI Cull hasn't scored last, by name.
+        case .aiScore: filtered.sorted {
+            let (one, other) = ($0.aiScore ?? -1, $1.aiScore ?? -1)
+            return one != other ? one > other : $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
         }
     }
 

@@ -49,6 +49,11 @@ struct WorkspaceView: View {
             }
         }
         .sheet(item: Bindable(library).groupsSheet) { GroupsSheetView(purpose: $0) }
+        .sheet(isPresented: Bindable(library).showsAICull) {
+            AICullSheet()
+                // Its run goes on if it's closed, but not unseen: it can't be while it runs.
+                .interactiveDismissDisabled(library.aiCull.isRunning)
+        }
         // Here rather than in Edit, so pasting edits and presets in Import can be undone too.
         .onChange(of: undoManager, initial: true) { _, undoManager in
             library.photos.undoManager = undoManager
@@ -156,6 +161,9 @@ struct LibraryView: View {
                 ForEach(LibraryModel.Filter.allCases) { Text($0.rawValue).tag($0) }
             }
             .fixedSize()
+            Button("AI Cull", systemImage: "sparkles") { library.showsAICull = true }
+                .disabled(library.items.isEmpty)
+                .help("Let this Mac pick the best frames: the sharpest, best-looking one of each burst")
             CullFilterMenu()
             Picker("Sort", selection: $library.sort) {
                 ForEach(LibraryModel.Sort.allCases) { Text($0.rawValue).tag($0) }
