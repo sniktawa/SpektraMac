@@ -100,6 +100,10 @@ final class LibraryModel {
     nonisolated static let projectExtension = "spektramac"
     /// macOS declares no type for project files, so the panels get a dynamic one.
     static let projectType = UTType(filenameExtension: projectExtension, conformingTo: .json) ?? .json
+    /// What the Open Project panel takes: a project file as macOS itself types one, by its extension
+    /// alone, which isn't the type above (that one says it's JSON, and the panel greyed projects
+    /// out for not matching it), with the type above and plain JSON files.
+    static let openableProjectTypes: [UTType] = [UTType(filenameExtension: projectExtension), projectType, UTType.json].compactMap { $0 }
 
     var step: WorkflowStep = .importing
     private(set) var projectName = "Default Project"
@@ -557,7 +561,7 @@ final class LibraryModel {
         saveNow()
         let panel = NSOpenPanel()
         panel.title = "Open Project"
-        panel.allowedContentTypes = [Self.projectType, .json]
+        panel.allowedContentTypes = Self.openableProjectTypes
         present(panel) { url in
             self.load(from: url)
             self.rememberProject(url)
