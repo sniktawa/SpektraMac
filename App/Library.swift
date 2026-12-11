@@ -36,6 +36,11 @@ struct LibraryItem: Codable, Identifiable, Hashable {
     /// The photo's settings (``Controls/preset()``), once changed in Edit; nil carries over the last.
     var controlsPreset: Data?
     var exposure: ProjectExposure?
+    /// Its stars, 1–5, a Pick or Reject flag and a colour label, for culling (Culling.swift): each
+    /// nil until it's set, and in projects saved before there were any.
+    var rating: Int?
+    var flag: Flag?
+    var label: ColorLabel?
 
     var savedExposure: ProjectExposure {
         if let exposure { return exposure }
@@ -105,6 +110,15 @@ final class LibraryModel {
     private(set) var currentID: LibraryItem.ID?
     var filter: Filter = .all
     var sort: Sort = .importDate
+    /// The culling filters (Culling.swift): the least stars shown, 0 for any, the flags shown, and
+    /// the labels shown, none for any.
+    var minimumRating = 0
+    var flagFilter = FlagFilter.any
+    var labelFilter: Set<LibraryItem.ColorLabel> = []
+    /// Whether a rating, a flag or a label moves on to the next photo, as Lightroom's Auto Advance.
+    var autoAdvances = UserDefaults.standard.bool(forKey: "cullAutoAdvances") {
+        didSet { UserDefaults.standard.set(autoAdvances, forKey: "cullAutoAdvances") }
+    }
     /// The thumbnails' size in the grid, in points.
     var thumbnailSize: Double = 180
     private(set) var thumbnails: [LibraryItem.ID: CGImage] = [:]
@@ -152,11 +166,12 @@ final class LibraryModel {
 
     /// The photos the grid and the filmstrip show, filtered and sorted.
     var shownItems: [LibraryItem] {
-        let filtered = switch filter {
+        let byEdit = switch filter {
         case .all: items
         case .edited: items.filter(\.isEdited)
         case .unedited: items.filter { !$0.isEdited }
         }
+        let filtered = isFilteringByCull ? byEdit.filter { cullFiltersShow($0) } : byEdit
         return switch sort {
         case .importDate: filtered.sorted { ($0.importDate, $0.name) < ($1.importDate, $1.name) }
         case .name: filtered.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -221,7 +236,10 @@ final class LibraryModel {
         } else if step == .importing, self.step == .edit, let currentItem {
             if !selection.contains(currentItem.id) { selection = [currentItem.id] }
             primarySelection = currentItem.id
-            if !shownItems.contains(where: { $0.id == currentItem.id }) { filter = .all }
+            if !shownItems.contains(where: { $0.id == currentItem.id }) {
+                filter = .all
+                clearCullFilters()
+            }
         }
         self.step = step
     }

@@ -156,6 +156,7 @@ struct LibraryView: View {
                 ForEach(LibraryModel.Filter.allCases) { Text($0.rawValue).tag($0) }
             }
             .fixedSize()
+            CullFilterMenu()
             Picker("Sort", selection: $library.sort) {
                 ForEach(LibraryModel.Sort.allCases) { Text($0.rawValue).tag($0) }
             }
@@ -205,6 +206,7 @@ struct LibraryView: View {
             library.selection = Set(shown.map(\.id))
             return .handled
         }
+        .cullingKeys()
         .onKeyPress(.return) {
             guard shown.contains(where: { library.selection.contains($0.id) }) else { return .ignored }
             library.go(to: .edit)
@@ -240,6 +242,24 @@ struct LibraryView: View {
         }
         Button("Select All") { library.selection = Set(library.shownItems.map(\.id)) }
         Button("Show in Finder") { library.showInFinder(ids) }
+        Divider()
+        Menu("Rating") {
+            Button("None") { library.selection = ids; library.setRating(0) }
+            ForEach(1...5, id: \.self) { stars in
+                Button(String(repeating: "★", count: stars)) { library.selection = ids; library.setRating(stars) }
+            }
+        }
+        Menu("Flag") {
+            Button("Pick") { library.selection = ids; library.setFlag(.pick) }
+            Button("Reject") { library.selection = ids; library.setFlag(.reject) }
+            Button("Unflag") { library.selection = ids; library.setFlag(nil) }
+        }
+        Menu("Color Label") {
+            ForEach(LibraryItem.ColorLabel.allCases) { label in
+                Button(label.title) { library.selection = ids; library.setLabel(label) }
+            }
+            Button("None") { library.selection = ids; library.setLabel(nil) }
+        }
         Divider()
         Button("Copy Edits") { library.selection = ids; library.copyEdits() }
             .disabled(ids.count != 1)
@@ -295,6 +315,9 @@ struct ThumbnailCell: View {
                 }
             }
             .frame(width: size, height: size * (showsName ? 0.8 : 0.72))
+            // A reject is dimmed, as in Lightroom's grid.
+            .opacity(item.flag == .reject ? 0.45 : 1)
+            .overlay { CullBadges(item: item, isCompact: !showsName) }
             .overlay(alignment: .topTrailing) {
                 if item.isEdited {
                     Image(systemName: "slider.horizontal.3")
@@ -361,7 +384,7 @@ struct ExportView: View {
     @Environment(PhotoModel.self) private var photos
 
     enum Scope: String, CaseIterable, Identifiable {
-        case selected = "Selected Photos", edited = "Edited Photos", all = "All Photos"
+        case selected = "Selected Photos", edited = "Edited Photos", picks = "Picked Photos", all = "All Photos"
         var id: Self { self }
     }
 
@@ -413,7 +436,17 @@ struct ExportView: View {
         switch scope {
         case .selected: library.shownItems.filter { library.selection.contains($0.id) }
         case .edited: library.shownItems.filter(\.isEdited)
+        case .picks: library.shownItems.filter { $0.flag == .pick }
         case .all: library.shownItems
+        }
+    }
+
+    /// What to do about there being nothing to export, for the scope chosen.
+    private var emptyNote: String {
+        switch scope {
+        case .selected: "Select photos in Import: ⌘-click to add one, ⇧-click for a run, ⌘A for all."
+        case .picks: "Flag photos as picks first: P in Import or Edit."
+        case .edited, .all: library.isFilteringByCull ? "The Cull filter hides every photo." : "Edit a photo first."
         }
     }
 
@@ -479,9 +512,7 @@ struct ExportView: View {
         .overlay {
             if jobs.isEmpty {
                 ContentUnavailableView("Nothing to export", systemImage: "photo.on.rectangle",
-                                       description: Text(scope == .selected
-                                                         ? "Select photos in Import: ⌘-click to add one, ⇧-click for a run, ⌘A for all."
-                                                         : "Edit a photo first."))
+                                       description: Text(emptyNote))
             }
         }
     }

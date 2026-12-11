@@ -44,6 +44,9 @@ struct ContentView: View {
             .onChange(of: model.photosOpened) {
                 if !model.isCropping { focus = .canvas }
             }
+            // 0–5, P, X, U and 6–9 rate, flag and label the open photo, unless a field has the keys
+            // for what's typed in it. Here, not in ``editor``, for the type checker's sake too.
+            .cullingKeys()
     }
 
     /// The photo, over the library's filmstrip. Of its own, not in ``editor``, which has all the
@@ -51,7 +54,10 @@ struct ContentView: View {
     private var canvas: some View {
         ImageCanvas(focus: $focus, width: $canvasWidth)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                Filmstrip()
+                VStack(spacing: 0) {
+                    CullBar()
+                    Filmstrip()
+                }
             }
     }
 
