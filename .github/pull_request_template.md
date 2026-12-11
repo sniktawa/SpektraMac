@@ -8,8 +8,8 @@ code where one of Apple's frameworks could do the job, say why (CONTRIBUTING.md,
 
 ## Tests
 
-<!-- What you ran and what happened, and on which Mac and macOS: the engine's tests (did the parity tests run, or skip
-without golden/?), the app's tests and the Release build, and what you tried in the app. -->
+<!-- What you ran and what happened, and on which Mac and macOS: tools/test.sh, or the engine's tests (did the parity
+tests run, or skip without golden/?) and the app's tests; the Release build; and what you tried in the app. -->
 
 ## Not yet tried on the Mac
 

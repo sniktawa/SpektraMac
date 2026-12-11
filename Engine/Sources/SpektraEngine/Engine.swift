@@ -386,11 +386,12 @@ extension Controls {
 
 }
 
-/// A photo's edit: the look, and what's the photo's own. The look carries over from one photo to
-/// the next, and is what a preset, a film's saved defaults and the settings the app quits with
-/// hold. The exposure is the photo's: the app opens each photo at 0, and no look sets it. Undo
-/// goes back through edits.
-public struct Edit: Sendable, Hashable {
+/// A photo's edit: the look, and what's the photo's own. The look carries over from a photo to
+/// the next one not yet changed, and is what a preset, a film's saved defaults and the settings
+/// the app quits with hold. The exposure is the photo's: the app opens a photo at 0 until it's
+/// changed, and no look sets it. Undo goes back through edits. `Codable`, as the app keeps each
+/// changed photo's between launches.
+public struct Edit: Sendable, Hashable, Codable {
     /// The look.
     public var controls: Controls
     /// The exposure, in stops over the photo as shot.
@@ -528,7 +529,7 @@ public actor Engine {
     private let context: CIContext
     /// The last render's simulation, rebuilt when a render needs other parameters or profiles.
     private var simulation: Simulation?
-    /// The photo renders work on (``open(_:)``).
+    /// The photo renders work on (``open(_:framed:)``).
     private var photo: Photo?
     /// GPU memory set aside for renders' intermediates (``GPU/reservedMemory(width:height:keeping:)``),
     /// which each render makes them from. For renders the size of the preview, the thumbnail or the
@@ -661,10 +662,13 @@ public actor Engine {
         }
     }
 
-    /// What ``open(_:)`` found out about a photo.
+    /// What ``open(_:framed:)`` found out about a photo.
     public struct OpenedPhoto: Sendable {
         public let width: Int
         public let height: Int
+        /// The size it opened at, all of it: ``width`` and ``height`` are of the part framed.
+        public let wholeWidth: Int
+        public let wholeHeight: Int
         public let previewWidth: Int
         public let previewHeight: Int
         /// The preview's metering readings, as the controls show them.
@@ -674,7 +678,7 @@ public actor Engine {
     }
 
     /// The most pixels on a side of a Metal texture, and of what Core Animation textures: the
-    /// largest photo ``open(_:)`` takes, and the largest ``display(controls:mode:maxPixels:)`` makes.
+    /// largest photo ``open(_:framed:)`` takes, and the largest ``display(controls:mode:maxPixels:)`` makes.
     public static let maxSide = 16384
 
     /// A photo larger than ``maxSide`` on a side: its texture can't be made.
@@ -692,13 +696,16 @@ public actor Engine {
     /// metered at every mark. Throws ``PhotoTooLargeError`` for a photo over
     /// ``maxSide`` on a side. A photo that fails to open leaves the open one open, to render on,
     /// with the memory and steps kept from its renders.
-    public func open(_ image: CIImage) throws -> OpenedPhoto {
+    ///
+    /// `framing` opens it framed, as ``frame(_:)`` would next, in one pass: a photo gone back to
+    /// opens as it was left, metered once.
+    public func open(_ image: CIImage, framed framing: Framing = .whole) throws -> OpenedPhoto {
         let extent = image.extent.integral
         let (width, height) = (Int(extent.width), Int(extent.height))
         guard max(width, height) <= Self.maxSide else { throw PhotoTooLargeError(width: width, height: height) }
         let whole = gpu.makeReadableTexture(width: width, height: height)
         try render(image, from: extent, into: whole)
-        return try work(on: whole, of: whole)
+        return try work(on: framed(whole, as: framing), of: whole)
     }
 
     /// Frames the open photo as `framing` has it, from all of it as it opened: turned, straightened
@@ -709,13 +716,19 @@ public actor Engine {
     /// photo as it was.
     public func frame(_ framing: Framing) throws -> OpenedPhoto {
         guard let whole = photo?.whole else { preconditionFailure("Framing before a photo is open") }
+        return try work(on: framed(whole, as: framing), of: whole)
+    }
+
+    /// `whole`, a photo as it opened, framed as `framing` has it: a texture of its own, or `whole`
+    /// itself for all of it.
+    private func framed(_ whole: any MTLTexture, as framing: Framing) throws -> any MTLTexture {
         let size = CGSize(width: whole.width, height: whole.height)
         let bounds = CGRect(origin: .zero, size: framing.turned(size))
         let crop = framing.crop.map { framing.angle == 0 ? $0.integral.intersection(bounds) : $0.integral } ?? bounds
         let region = crop.isEmpty ? bounds : crop
         // All of it as it opened is the texture it opened into, so its renders are as before.
         if framing.quarterTurns == 0, framing.angle == 0, region == bounds {
-            return try work(on: whole, of: whole)
+            return whole
         }
         let framed = gpu.makeReadableTexture(width: Int(region.width), height: Int(region.height))
         // Core Image puts a texture's first row at the bottom, and measures up from there.
@@ -723,11 +736,11 @@ public actor Engine {
         try render(framing.applied(to: upright, size: size),
                    from: CGRect(x: region.minX, y: bounds.height - region.maxY, width: region.width, height: region.height),
                    into: framed)
-        return try work(on: framed, of: whole)
+        return framed
     }
 
     /// Makes `full`, all or a part of the photo opened into `whole`, the photo renders work on:
-    /// the rest of ``open(_:)``.
+    /// the rest of ``open(_:framed:)``.
     private func work(on full: any MTLTexture, of whole: any MTLTexture) throws -> OpenedPhoto {
         let (width, height) = (full.width, full.height)
         let preview = try scaled(full, toLongSide: previewMaxSize)
@@ -747,12 +760,13 @@ public actor Engine {
         let previewImage = PhotoImage(texture: preview)
         photo = Photo(whole: whole, full: full === preview ? previewImage : PhotoImage(texture: full),
                       preview: previewImage, reduced: previewImage)
-        return OpenedPhoto(width: width, height: height, previewWidth: preview.width, previewHeight: preview.height,
+        return OpenedPhoto(width: width, height: height, wholeWidth: whole.width, wholeHeight: whole.height,
+                           previewWidth: preview.width, previewHeight: preview.height,
                            metering: metering, meteringOverlays: regions.overlays(for: metering, width: width, height: height))
     }
 
     /// Loads the models Vision looks for the metering marks' regions with (about 0.2 s on an M1
-    /// Pro), which the first ``open(_:)`` would otherwise wait for: call it at launch.
+    /// Pro), which the first ``open(_:framed:)`` would otherwise wait for: call it at launch.
     public func loadVision() throws {
         try MeteringRegions.loadModels()
     }

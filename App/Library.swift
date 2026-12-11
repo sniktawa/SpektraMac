@@ -128,17 +128,24 @@ final class LibraryModel {
     private static let lastProjectKey = "lastProjectBookmark"
     nonisolated static let thumbnailPixels = 480
 
-    init(photos: PhotoModel) {
+    /// `project` is for the tests: a project file of their own, in place of the one open last.
+    init(photos: PhotoModel, project: URL? = nil) {
         self.photos = photos
-        projectURL = AppDelegate.isUITesting
+        projectURL = project ?? (AppDelegate.isUITesting
             ? URL.temporaryDirectory.appending(path: "UITest-\(UUID()).spektraproject")
-            : Self.defaultProjectURL
-        if !AppDelegate.isUITesting, let data = UserDefaults.standard.data(forKey: Self.lastProjectKey), let url = Self.resolve(data) {
+            : Self.defaultProjectURL)
+        if project == nil, !AppDelegate.isUITesting, let data = UserDefaults.standard.data(forKey: Self.lastProjectKey),
+           let url = Self.resolve(data) {
             projectURL = url
         }
         load(from: projectURL)
         photos.onControlsChanged = { [weak self] url, controls, exposure in self?.store(controls, exposure: exposure, for: url) }
         photos.onFinishedRender = { [weak self] url, image in self?.storeRenderedThumbnail(image, for: url) }
+        // A photo opened without importing it isn't the project's: none of them is the open one.
+        photos.onPhotoOpened = { [weak self] url in
+            guard let self, itemIndex(for: url) == nil else { return }
+            currentID = nil
+        }
     }
 
     // MARK: Showing
@@ -178,6 +185,12 @@ final class LibraryModel {
             [index + 1, index - 1].filter(shown.indices.contains).compactMap { self.url(of: shown[$0]) }
         } ?? []
         photos.open(url, controls: controls, exposure: item.savedExposure, placeholder: thumbnails[item.id], preloading: neighbours)
+        step = .edit
+    }
+
+    /// Shows Edit for photos opened together without importing them (File › Open Without
+    /// Importing…): they're on the toolbar's strip.
+    func showOpenedTogether() {
         step = .edit
     }
 

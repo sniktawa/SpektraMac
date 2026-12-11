@@ -1,0 +1,17 @@
+# Files that decide whether SpektraMac's tests pass: the tests, their tolerances and baselines, the reference
+# data's manifests and the scripts that make it, and the gate. tools/merge-guard.py holds a pull request that
+# changes any of them for the maintainer, reading this list from origin/main, so a pull request's change to the
+# list doesn't apply to itself (CONTRIBUTING.md, Merging).
+#
+# One pattern a line: a path ending in / is a folder and everything in it; otherwise a file, where * matches
+# any characters, / included.
+Engine/Tests/
+Engine/Package.swift
+AppTests/
+UITests/
+golden/
+tools/
+.github/
+.claude/
+SpektraMac.xcodeproj/xcshareddata/
+*.xctestplan

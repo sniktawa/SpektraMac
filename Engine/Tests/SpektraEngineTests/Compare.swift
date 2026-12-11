@@ -11,11 +11,16 @@ let goldenDirectory = ProcessInfo.processInfo.environment["SPEKTRA_GOLDEN"].map 
         .appending(component: "golden")
 
 /// A file in `golden/`. The data isn't in the repository (see CONTRIBUTING.md), so a test that needs a file
-/// that isn't there is skipped.
+/// that isn't there is skipped. With `SPEKTRA_GOLDEN_REQUIRED` set, as the Fast test plan sets it, the test fails
+/// instead: a test with arguments whose every case is skipped is still reported as passed.
 func goldenFile(_ components: String...) throws -> URL {
     let url = components.reduce(goldenDirectory) { $0.appending(component: $1) }
     guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else {
-        try Test.cancel("\(url.path(percentEncoded: false)) not found: run tools/golden.py to make the reference data (see CONTRIBUTING.md)")
+        let message: Comment = "\(url.path(percentEncoded: false)) not found: run tools/golden.py to make the reference data (see CONTRIBUTING.md)"
+        if ProcessInfo.processInfo.environment["SPEKTRA_GOLDEN_REQUIRED"] != nil {
+            Issue.record(message)
+        }
+        try Test.cancel(message)
     }
     return url
 }

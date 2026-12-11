@@ -4,7 +4,7 @@ import Testing
 
 private let printedCases = goldenCases.filter { $0.hasPrefix("photo") && !$0.hasSuffix("scan") }
 
-@Test(arguments: printedCases)
+@Test(.tags(.parity), arguments: printedCases)
 func neutralFiltersMatchDigest(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     var parameters = Parameters()
@@ -13,7 +13,7 @@ func neutralFiltersMatchDigest(caseName: String) throws {
     #expect(parameters.enlarger.printFilters == golden.params.enlarger.printFilters)
 }
 
-@Test(arguments: printedCases)
+@Test(.tags(.parity), arguments: printedCases)
 func enlargerLightMatchesPython(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     let tables = try Tables.load()
@@ -33,7 +33,7 @@ func enlargerLightMatchesPython(caseName: String) throws {
     try check(enlargerLight(lamp, filters: enlarger.preflashFilters, dichroics: tables.dichroicFilters), "preflash")
 }
 
-@Test(arguments: goldenCases.filter { !$0.hasSuffix("scan") })
+@Test(.tags(.parity), arguments: goldenCases.filter { !$0.hasSuffix("scan") })
 func printExposeMatchesLogEPrint(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     let gpu = try GPU()
@@ -48,7 +48,7 @@ func printExposeMatchesLogEPrint(caseName: String) throws {
 }
 
 /// Print exposure 1.3, +0.7 EV balanced at the enlarger (compensated mid-grey), 0.3 preflash.
-@Test func printExposeMatchesPythonWithPreflashAndCompensation() throws {
+@Test(.tags(.parity)) func printExposeMatchesPythonWithPreflashAndCompensation() throws {
     var parameters = try GoldenCase("chart-kodak_portra_400-kodak_portra_endura").params
     parameters.enlarger.printExposure = 1.3
     parameters.enlarger.printExposureCompensation = true
@@ -69,7 +69,7 @@ func printExposeMatchesLogEPrint(caseName: String) throws {
 /// The burn gives what's over its threshold its stops of extra print exposure and leaves the rest
 /// as it was, up to the edge between them: a film exposure of mid-grey on the left half and 4 stops
 /// over on the right, the negative itself the same all over.
-@Test func burnDarkensOnlyWhatIsBright() throws {
+@Test(.tags(.logic)) func burnDarkensOnlyWhatIsBright() throws {
     var parameters = Parameters()
     parameters.enlarger.burn = Parameters.Burn(stops: 1.5, threshold: 2)
     let simulation = try Simulation(parameters: parameters, film: Profile.load("kodak_portra_400"),
@@ -97,7 +97,7 @@ func printExposeMatchesLogEPrint(caseName: String) throws {
     #expect(abs(brightest - 1.5) < 0.01)
 }
 
-@Test(arguments: ["kodak_portra_endura", "kodak_2383"])
+@Test(.tags(.parity), arguments: ["kodak_portra_endura", "kodak_2383"])
 func printCurvesMatchPython(paper: String) throws {
     let profile = try Profile.load(paper)
     var morph = Parameters.PrintCurvesMorph()
@@ -115,7 +115,7 @@ func printCurvesMatchPython(paper: String) throws {
     try check("print_curves_morphed")
 }
 
-@Test(arguments: goldenCases.filter { !$0.hasSuffix("scan") })
+@Test(.tags(.parity), arguments: goldenCases.filter { !$0.hasSuffix("scan") })
 func printDevelopMatchesCMYPrint(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     let gpu = try GPU()

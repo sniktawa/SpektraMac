@@ -5,7 +5,7 @@ import Testing
 /// Forward and inverse against colour-science on the golden samples (stored as float32, so they
 /// resolve ~6e-8 relative at best), plus an f64 round trip on the samples inside the RGB gamut:
 /// CAM16 doesn't invert colours whose sharpened cone responses go negative, in colour-science either.
-@Test(arguments: ["sRGB", "ProPhoto RGB"])
+@Test(.tags(.parity), arguments: ["sRGB", "ProPhoto RGB"])
 func cam16ucsMatchesColourScience(space: String) throws {
     let tables = try Tables.load()
     let model = CAM16UCS(white: tables.colourSpaces[space]!.whitepoint, cat16: tables.chromaticAdaptation["CAT16"]!)

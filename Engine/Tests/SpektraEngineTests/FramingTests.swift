@@ -21,7 +21,7 @@ private let quadrants: CGImage = {
 /// go.
 struct FramingTests {
     /// Turned left, the top right corner comes to the top left; each turn moves whole pixels.
-    @Test(arguments: [(1, ["green", "white", "red", "blue"]),
+    @Test(.tags(.logic), arguments: [(1, ["green", "white", "red", "blue"]),
                       (2, ["white", "blue", "green", "red"]),
                       (3, ["blue", "red", "white", "green"])])
     func quarterTurnsMoveWholePixels(quarters: Int, corners: [String]) throws {
@@ -38,7 +38,7 @@ struct FramingTests {
     }
 
     /// The crop turns as the photo does: where its corners go is where it lies turned.
-    @Test(arguments: 1...3)
+    @Test(.tags(.logic), arguments: 1...3)
     func cropTurnsWithThePhoto(quarters: Int) {
         let size = CGSize(width: 600, height: 400)
         let crop = CGRect(x: 50, y: 20, width: 300, height: 100)
@@ -50,7 +50,7 @@ struct FramingTests {
 
     /// Straightened, the photo turns about its middle, which stays the middle of where it lies
     /// unstraightened, and its corners reach past that: a crop of whole pixels there has none bare.
-    @Test func straighteningTurnsAboutTheMiddle() throws {
+    @Test(.tags(.logic)) func straighteningTurnsAboutTheMiddle() throws {
         let size = CGSize(width: 600, height: 400)
         let framing = Framing(angle: 10)
         let middle = CGPoint(x: 300, y: 200)
@@ -91,13 +91,35 @@ struct FramingTests {
 
 extension PhotoOpeningTests {
     /// The engine frames a photo to the size the framing asks for, and back to all of it.
-    @Test func engineFramesToTheSizeAsked() async throws {
+    @Test(.tags(.logic)) func engineFramesToTheSizeAsked() async throws {
         let engine = try Engine()
         _ = try await engine.open(CIImage(cgImage: quadrants).transformed(by: CGAffineTransform(scaleX: 150, y: 150)))
         let turned = try await engine.frame(Framing(quarterTurns: 1))
         #expect(turned.width == 300 && turned.height == 600)
         let cropped = try await engine.frame(Framing(quarterTurns: 3, angle: -4.5, crop: CGRect(x: 20, y: 40, width: 250, height: 380)))
         #expect(cropped.width == 250 && cropped.height == 380)
+        let whole = try await engine.frame(.whole)
+        #expect(whole.width == 600 && whole.height == 300)
+    }
+
+    /// A photo opened framed is the photo opened and then framed: the same sizes, readings and
+    /// preview, with the size of all of it kept.
+    @Test(.tags(.logic)) func engineOpensFramedAsItFramesOnceOpen() async throws {
+        let engine = try Engine()
+        let image = CIImage(cgImage: quadrants).transformed(by: CGAffineTransform(scaleX: 150, y: 150))
+        let framing = Framing(quarterTurns: 1, angle: 3, crop: CGRect(x: 20, y: 40, width: 250, height: 380))
+        _ = try await engine.open(image)
+        let framed = try await engine.frame(framing)
+        let framedPreview = try await engine.render(controls: Controls(), mode: .preview)
+
+        let opened = try await engine.open(image, framed: framing)
+        #expect(opened.width == 250 && opened.height == 380)
+        #expect(opened.wholeWidth == 600 && opened.wholeHeight == 300)
+        #expect(opened.previewWidth == framed.previewWidth && opened.previewHeight == framed.previewHeight)
+        #expect(opened.metering == framed.metering)
+        let openedPreview = try await engine.render(controls: Controls(), mode: .preview)
+        #expect(openedPreview.pixels == framedPreview.pixels)
+        // All of it is still there to frame again.
         let whole = try await engine.frame(.whole)
         #expect(whole.width == 600 && whole.height == 300)
     }

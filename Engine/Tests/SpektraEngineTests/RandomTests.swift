@@ -53,24 +53,24 @@ import Testing
         #expect(abs(sample.variance / variance - 1) <= varianceTolerance, "\(name) variance")
     }
 
-    @Test(arguments: [0.5, 5, 29.5, 30, 200, 5000] as [Float])
+    @Test(.tags(.logic), arguments: [0.5, 5, 29.5, 30, 200, 5000] as [Float])
     func poisson(lambda: Float) throws {
         let sample = try Self.draw(poisson: lambda)[0]
         Self.check("Poisson(\(lambda))", sample, mean: Double(lambda), variance: Double(lambda))
     }
 
-    @Test func poissonOfZeroIsZero() throws {
+    @Test(.tags(.logic)) func poissonOfZeroIsZero() throws {
         #expect(try Self.draw(poisson: 0)[0] == (0, 0))
     }
 
-    @Test(arguments: [0.3, 0.7] as [Float])
+    @Test(.tags(.logic), arguments: [0.3, 0.7] as [Float])
     func lognormal(sigma: Float) throws {
         let sample = try Self.draw(lognormal: sigma)[1]
         let s2 = Double(sigma * sigma)
         Self.check("Lognormal(σ \(sigma))", sample, mean: 1, variance: exp(s2) - 1, varianceTolerance: 0.05)
     }
 
-    @Test func uniform() throws {
+    @Test(.tags(.logic)) func uniform() throws {
         let sample = try Self.draw()[2]
         Self.check("Uniform", sample, mean: 0.5, variance: 1.0 / 12)
     }

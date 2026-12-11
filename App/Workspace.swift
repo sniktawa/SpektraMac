@@ -22,10 +22,24 @@ struct WorkspaceView: View {
             }
         }
         .frame(minWidth: 820, minHeight: 560)
+        // File › Open Without Importing…: photos, or a folder for the photos in it, opened together
+        // on the toolbar's strip of thumbnails and left out of the project. Starting in the app's
+        // folder, this panel alone: the panels below are outside it.
+        .fileImporter(isPresented: $model.isImporting, allowedContentTypes: [.image, .folder],
+                      allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls):
+                model.open(urls)
+                library.showOpenedTogether()
+            case .failure(let error): model.importFailed(error)
+            }
+        }
+        .fileDialogDefaultDirectory(PhotoModel.homeFolder)
         .fileExporter(isPresented: $model.isExportingLUT, item: model.lutFile, contentTypes: [PhotoModel.cubeType],
                       defaultFilename: model.lutFile?.title) { model.lutExported($0) }
-        // The LUT panel's note, for it alone: the panels below are outside it.
-        .fileDialogMessage(model.lutFile?.message ?? "")
+        // The LUT panel's note, while it's the one open: the photos' panel is inside this too, and
+        // the LUT's file stays after its export. The panels below are outside it.
+        .fileDialogMessage(model.isExportingLUT ? (model.lutFile?.message ?? "") : "")
         .fileExporter(isPresented: $model.isSavingPreset, item: model.presetFile, contentTypes: [.json],
                       defaultFilename: model.presetFile?.filename) { model.presetSaved($0) }
         .fileImporter(isPresented: $model.isImportingPreset, allowedContentTypes: [.json]) { result in

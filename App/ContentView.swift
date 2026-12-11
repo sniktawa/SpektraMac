@@ -9,6 +9,9 @@ struct ContentView: View {
     @Environment(\.undoManager) private var undoManager
     @SceneStorage("showsSettings") private var showsSettings = true
     @SceneStorage("settingsCategory") private var category = SettingsCategory.film
+    /// How wide the canvas is beside the settings, which its part of the toolbar is too
+    /// (``stripWidth``): the canvas says.
+    @State private var canvasWidth: CGFloat = 0
     @FocusState private var focus: Focus?
 
     /// What has the keyboard: the canvas, or in crop mode the ratio typed for Custom, or the angle
@@ -26,10 +29,44 @@ struct ContentView: View {
     // followed a drag at 8 pictures a second where it can at 30 (#386, and #148 before it). What
     // shows a control reads it in a view of its own (``ShowPicker``, ``SettingsPanel``).
     var body: some View {
-        ImageCanvas(focus: $focus)
+        @Bindable var model = model
+        let _ = Evaluations.areLogged ? Self._logChanges() : ()
+        editor
+            // For View › Show Thumbnails, while there are photos to show them of. Around
+            // ``editor`` rather than in it: with one more modifier there, the type checker gave up
+            // on it.
+            .focusedSceneValue(\.showsThumbnails, model.photos.count > 1 ? $model.showsThumbnails : nil)
+            // Photos opened from Finder or the Dock reach the window as it is, with the keyboard
+            // where it was: sent to the app just launched, ← and → didn't step through them. SwiftUI
+            // used to open the window again for them, which put the keyboard on the photo (#429).
+            // Not in crop mode, where View › Sort By, which counts too, would drop a ratio or an
+            // angle being typed: photos opened end crop mode, which puts the keyboard on the photo.
+            .onChange(of: model.photosOpened) {
+                if !model.isCropping { focus = .canvas }
+            }
+    }
+
+    /// The photo, over the library's filmstrip. Of its own, not in ``editor``, which has all the
+    /// modifiers the type checker takes.
+    private var canvas: some View {
+        ImageCanvas(focus: $focus, width: $canvasWidth)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 Filmstrip()
             }
+    }
+
+    /// ← and → on the photo: through the photos opened together, if there are any, and else
+    /// through the project's, as the filmstrip has them.
+    private func step(by offset: Int) {
+        if model.photos.count > 1 {
+            model.step(by: offset)
+        } else {
+            library.editNeighbour(offset)
+        }
+    }
+
+    @ViewBuilder private var editor: some View {
+        canvas
             .background(HostingViewName(name: "Photo"))
             // Focused from the start, as nothing else in the window takes focus on a click, so
             // Edit › Copy (⌘C) reaches it: the finished photo, as Share sends it.
@@ -37,9 +74,17 @@ struct ContentView: View {
             .focusEffectDisabled()
             .focused($focus, equals: .canvas)
             .defaultFocus($focus, .canvas)
+            // ← and → step through the photos opened together, while the canvas has the keyboard:
+            // a slider or a field has them for its own.
+            .onMoveCommand { direction in
+                switch direction {
+                case .left: step(by: -1)
+                case .right: step(by: 1)
+                default: break
+                }
+            }
             .copyable([model.finishedPhoto].compactMap { $0 })
-            .navigationTitle(model.photo?.name ?? "SpektraMac")
-            .navigationSubtitle(status)
+            .modifier(WindowTitle(status: status))
             .toolbar { windowToolbar }
             // No toolbar background, so the inspector's glass is even to the top: macOS draws one for
             // each column, over the inspector a dark fade behind the tabs. The zoomed photo shows
@@ -88,13 +133,25 @@ struct ContentView: View {
             .dropDestination(for: URL.self) { urls, _ in
                 library.importAndEdit(urls)
             }
-
     }
 
-    /// The window's toolbar: what the canvas shows, centred, then the buttons.
+    /// The window's toolbar: what the canvas shows, centred, then the photos opened together and
+    /// the buttons.
     @ToolbarContentBuilder private var windowToolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .automatic) {
             ShowPicker()
+        }
+        // The photos opened together, to choose between. Not in crop mode, which a photo opening
+        // would end. Without the toolbar's glass: the thumbnails are the buttons. Between
+        // spacers, so in the middle of the room between Print | Film and the buttons: the toolbar
+        // puts them against the buttons. Not in a window with no room for them.
+        if model.showsThumbnails && model.photos.count > 1 && !model.isCropping && stripWidth >= PhotoStrip.narrowest {
+            ToolbarSpacer(.flexible)
+            ToolbarItem {
+                PhotoStrip(model: model, width: stripWidth)
+            }
+            .sharedBackgroundVisibility(.hidden)
+            ToolbarSpacer(.flexible)
         }
         // Crop is of a photo, so it's there once one is open: a group of its own, as it changes the
         // photo where the others open and send it. On, the canvas is in crop mode; off keeps the
@@ -132,8 +189,8 @@ struct ContentView: View {
             .sharedBackgroundVisibility(.hidden)
             ToolbarSpacer(.fixed)
         }
-        // While cropping, in place of Open, Save and Share, which wait for the crop: Reset, which
-        // keeps all of the photo, and Cancel, which leaves the photo as it was. Both end crop mode.
+        // While cropping, in place of Open and of Save and Share, which wait for the crop: Reset, which
+        // marks all of the photo again, and Cancel, which ends crop mode with the photo as it was.
         // In one group of glass, spaced as Print and Film are.
         if model.isCropping {
             ToolbarItem {
@@ -156,9 +213,8 @@ struct ContentView: View {
         } else {
             ToolbarItemGroup {
                 Button("Open…", systemImage: "folder") { library.presentImport(edit: true) }
-                Button("Save…", systemImage: "square.and.arrow.down") { model.save() }
-                    .disabled(!model.canSave)
-                shareButton
+                // Save and Share under one button: the thumbnails have the room they took.
+                MoreButton(model: model)
             }
         }
     }
@@ -216,20 +272,25 @@ struct ContentView: View {
         .help("Turn the photo a quarter to the left")
     }
 
+    /// How wide the toolbar's strip of thumbnails is: the room between Print | Film, in the middle
+    /// of the canvas's part of the toolbar, and Crop. Worked out here, as the toolbar gives an
+    /// item the width it asks for and no more: asking for all its length, the strip sent the
+    /// buttons under the toolbar's ».
+    private var stripWidth: CGFloat { canvasWidth / 2 - Self.toolbarBesideStrip }
+
+    /// What the toolbar holds from the middle of the canvas's part to its end, beside the strip:
+    /// half of Print | Film, then Crop, Open and …, with the toolbar's space around them (179 pt
+    /// on macOS 27.2), and 12 pt at each end of the strip.
+    private static let toolbarBesideStrip: CGFloat = 203
+
     /// How tall the toolbar's buttons are.
     private static let toolbarButtonHeight: CGFloat = 36
     /// How far apart the toolbar puts groups of buttons in glass of their own.
     private static let toolbarGlassSpacing: CGFloat = 8
 
-    /// Share: the finished photo, or a greyed-out button in its place without a photo, so the
-    /// toolbar doesn't move as one opens.
-    @ViewBuilder private var shareButton: some View {
-        if let finished = model.finishedPhoto {
-            ShareLink(item: finished, preview: SharePreview(finished.name))
-        } else {
-            Button("Share", systemImage: "square.and.arrow.up") {}
-                .disabled(true)
-        }
+    /// Whether the alert shows: while there's a failure, which dismissing it clears.
+    private var showsFailure: Binding<Bool> {
+        Binding { model.failure != nil } set: { shows in if !shows { model.failure = nil } }
     }
 
     /// What the app is doing, else the last error (until a photo is opened), else what the canvas
@@ -254,10 +315,29 @@ struct ContentView: View {
     }
 }
 
+/// The window's title and the line under it: the open photo's name and `status`, or, while the
+/// pointer is on one of the strip's thumbnails, that photo's name and its place among them. A
+/// modifier of its own, so a thumbnail the pointer crosses doesn't evaluate the whole window again
+/// (#386).
+private struct WindowTitle: ViewModifier {
+    let status: String
+    @Environment(PhotoModel.self) private var model
+
+    func body(content: Content) -> some View {
+        let hovered = model.hoveredPhoto.flatMap { url in model.photos.firstIndex(of: url).map { (url: url, index: $0) } }
+        content
+            .navigationTitle(hovered?.url.lastPathComponent ?? model.photo?.name ?? "SpektraMac")
+            .navigationSubtitle(hovered.map { "\($0.index + 1) of \(model.photos.count)" } ?? status)
+    }
+}
+
 extension FocusedValues {
     /// The settings tab the window shows, and whether it shows the settings, for the View menu.
     @Entry var settingsCategory: Binding<SettingsCategory>?
     @Entry var showsSettings: Binding<Bool>?
+    /// Whether the toolbar shows the thumbnails of the photos opened together, while there are
+    /// some (``PhotoStrip``).
+    @Entry var showsThumbnails: Binding<Bool>?
     /// What the View menu's zoom commands do to the canvas, while it has a photo.
     @Entry var canvasZoom: CanvasZoom?
 }
@@ -276,6 +356,7 @@ private struct ShowPicker: View {
     @Environment(PhotoModel.self) private var model
 
     var body: some View {
+        let _ = Evaluations.areLogged ? Self._logChanges() : ()
         Picker("Show", selection: Binding { model.showsFilm } set: { model.controls.scanFilm = $0 }) {
             Text("Print").tag(false)
             Text("Film").tag(true)
@@ -336,6 +417,9 @@ private struct ImageCanvas: View {
     @Environment(PhotoModel.self) private var model
     /// The window's keyboard focus: the canvas, or a ratio or an angle typed.
     var focus: FocusState<ContentView.Focus?>.Binding
+    /// How wide the canvas is beside the settings panel, for the toolbar over it
+    /// (``ContentView/stripWidth``).
+    @Binding var width: CGFloat
     /// Magnification over the photo fitted to the canvas (1 shows all of it), and how far the
     /// zoomed photo is moved from the centre, in points.
     @State private var zoom: CGFloat = 1
@@ -384,6 +468,7 @@ private struct ImageCanvas: View {
                 CGRect(origin: CGPoint(x: geometry.safeAreaInsets.leading, y: geometry.safeAreaInsets.top), size: geometry.size)
             } action: { area in
                 visibleArea = area
+                width = area.width
                 offset = clamped(offset)
             }
             .overlay { canvas.ignoresSafeArea(.container, edges: [.top, .trailing]) }
@@ -1390,6 +1475,78 @@ nonisolated private struct Brightness {
     func at(_ point: CGPoint) -> Double? {
         guard (0..<1).contains(point.x), (0..<1).contains(point.y) else { return nil }
         return Double(values[Int(point.y * Double(height)) * width + Int(point.x * Double(width))]) / 255
+    }
+}
+
+/// The toolbar's … button, with Save… and Share under it. The toolbar's own button, and AppKit's
+/// menu dropped from it: SwiftUI's `Menu` gives assistive apps no press action (macOS 27.2), so
+/// VoiceOver couldn't open it and the accessibility audit failed it, as it did the Curve menu
+/// (#314).
+private struct MoreButton: View {
+    let model: PhotoModel
+    @State private var menu = MoreMenu()
+
+    var body: some View {
+        let _ = Evaluations.areLogged ? Self._logChanges() : ()
+        Button("More", systemImage: "ellipsis") { menu.popUp(for: model) }
+            .background(MenuAnchor(menu: menu))
+    }
+
+    /// An empty view behind the button, in AppKit, for the menu to drop from.
+    private struct MenuAnchor: NSViewRepresentable {
+        let menu: MoreMenu
+
+        func makeNSView(context: Context) -> NSView {
+            let view = NSView()
+            menu.anchor = view
+            return view
+        }
+
+        func updateNSView(_ view: NSView, context: Context) {}
+    }
+}
+
+/// The … button's menu: Save…, and Share… with the finished photo, rendered only once what it's
+/// shared with asks for it, as Copy's is.
+private final class MoreMenu: NSObject {
+    /// The view the menu drops from (``MoreButton``).
+    weak var anchor: NSView?
+    private weak var model: PhotoModel?
+    /// The share sheet, kept while it shows. Shown from the button: macOS's own Share item
+    /// (`standardShareMenuItem`) put it over the toolbar's left, away from the button (macOS 27.2).
+    private var sharing: NSSharingServicePicker?
+
+    func popUp(for model: PhotoModel) {
+        guard let anchor else { return }
+        self.model = model
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let save = NSMenuItem(title: "Save…", action: #selector(save), keyEquivalent: "")
+        save.target = self
+        save.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil)
+        save.isEnabled = model.canSave
+        menu.addItem(save)
+        let share = NSMenuItem(title: "Share…", action: #selector(share), keyEquivalent: "")
+        share.target = self
+        share.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
+        share.isEnabled = model.finishedPhoto != nil
+        menu.addItem(share)
+        // Under the button's left edge, as a pull-down menu drops. Returns once the menu closes.
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.isFlipped ? anchor.bounds.maxY + 6 : -6), in: anchor)
+    }
+
+    @objc private func save() {
+        model?.save()
+    }
+
+    @objc private func share() {
+        guard let anchor, let finished = model?.finishedPhoto else { return }
+        let provider = NSItemProvider()
+        provider.register(finished)
+        provider.suggestedName = finished.name
+        let picker = NSSharingServicePicker(items: [provider])
+        picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: anchor.isFlipped ? .maxY : .minY)
+        sharing = picker
     }
 }
 
