@@ -160,6 +160,28 @@ extension LibraryModel {
         leaveHiddenPhoto(shownBefore: shownBefore)
     }
 
+    /// Flags the photos AI Cull picked and rejected, as one undo step, and keeps each photo's score.
+    func applyAICull(_ choice: CullChooser.Choice) {
+        var before: [LibraryItem.ID: CullMarks] = [:]
+        for index in items.indices {
+            let id = items[index].id
+            if let score = choice.scores[id] {
+                items[index].aiScore = score
+            }
+            let flag: LibraryItem.Flag? = choice.picks.contains(id) ? .pick : choice.rejects.contains(id) ? .reject : nil
+            guard let flag, items[index].flag != flag else { continue }
+            before[id] = CullMarks(items[index])
+            items[index].flag = flag
+        }
+        scheduleSave()
+        status = "AI Cull picked \(choice.picks.count) photo\(choice.picks.count == 1 ? "" : "s")"
+        guard !before.isEmpty else { return }
+        photos.undoManager?.registerUndo(withTarget: self) { library in
+            library.restoreCullMarks(before, named: "AI Cull")
+        }
+        photos.undoManager?.setActionName("AI Cull")
+    }
+
     /// Puts photos' ratings, flags and labels back as they were, registering Redo.
     private func restoreCullMarks(_ marks: [LibraryItem.ID: CullMarks], named name: String) {
         var current: [LibraryItem.ID: CullMarks] = [:]
