@@ -156,6 +156,7 @@ extension LibraryModel {
 
     /// The photo whose edits Copy Edits copies: the one in Edit, else the only one selected.
     private var copySourceControls: Controls? {
+        if photos.isLoading { return nil }
         if step == .edit, photos.photo != nil { return photos.controls }
         guard selection.count == 1, let item = items.first(where: { selection.contains($0.id) }) else { return nil }
         return controls(of: item)
@@ -169,8 +170,8 @@ extension LibraryModel {
         return selection
     }
 
-    var canPasteEdits: Bool { copiedEdits != nil && !pasteTargets.isEmpty }
-    var canApplyPreset: Bool { !pasteTargets.isEmpty || (step == .edit && photos.photo != nil) }
+    var canPasteEdits: Bool { !photos.isLoading && copiedEdits != nil && !pasteTargets.isEmpty }
+    var canApplyPreset: Bool { !photos.isLoading && (!pasteTargets.isEmpty || (step == .edit && photos.photo != nil)) }
 
     func copyEdits(_ groups: Set<Group>? = nil) {
         guard let source = copySourceControls else { return }
@@ -182,11 +183,12 @@ extension LibraryModel {
     }
 
     func pasteEdits() {
-        guard let copiedEdits else { return }
+        guard canPasteEdits, let copiedEdits else { return }
         apply(copiedEdits.controls, groups: copiedEdits.groups, exposure: copiedEdits.groups.contains(.exposure) ? copiedEdits.exposure : nil, named: "Paste Edits")
     }
 
     func applyPreset(_ preset: SavedPreset) {
+        guard canApplyPreset else { return }
         defer { presets.reload() }
         do {
             let (controls, groups, exposure) = try presets.load(preset)

@@ -235,7 +235,9 @@ final class PhotoModel {
     /// Made in the background as the app starts, so the window shows at once: about 0.1 s,
     /// 0.5 s on the first launch after a build, as Metal compiles the shaders. The Film and Paper
     /// menus fill, and photos open, once it's here.
-    private var engine: Engine?
+    private(set) var engine: Engine?
+    /// Test hook for sequencing overlapping opens when decoding finishes.
+    @ObservationIgnored var willOpenInEngine: ((URL) -> Void)?
     /// The GPU time of the engine's own work so far, in seconds, for the Log's graph.
     var gpuSeconds: Double { engine?.gpuTime.seconds ?? 0 }
     /// The engine being made, which opening a photo waits for: one dropped as the app starts opens
@@ -314,7 +316,7 @@ final class PhotoModel {
     /// "Opening…" stays until the newest is done. An opened photo goes to the top of
     /// ``recentPhotos``.
     func open(_ url: URL, controls photoControls: Controls? = nil, exposure savedExposure: ProjectExposure = .asShot, placeholder: CGImage? = nil,
-              preloading neighbours: [URL] = []) {
+              preloading neighbours: [URL] = [], onFailure: (() -> Void)? = nil) {
         cancelCropping()
         // Files from the Open panel and Open Recent are security-scoped; dropped files and those
         // sent by Finder or the Dock are already accessible.
@@ -323,11 +325,6 @@ final class PhotoModel {
         let generation = opensStarted
         isLoading = true
         errorMessage = nil
-        // The library's thumbnail until the photo renders, rather than the last photo.
-        if let placeholder {
-            stopRendering()
-            displayImage = placeholder
-        }
         // Read before the neighbours are dropped, so stepping back and forth reuses them.
         let decoding = decodedPhotos[url] ?? Self.decoding(url)
         // This photo's too, so stepping back to it doesn't read it again.
@@ -349,6 +346,7 @@ final class PhotoModel {
                 stripTask?.cancel()
                 stripTask = nil
                 stopPreloading()
+                willOpenInEngine?(url)
                 let opened: Engine.OpenedPhoto
                 do {
                     opened = try await engine.open(image)
@@ -379,6 +377,8 @@ final class PhotoModel {
                     NSDocumentController.shared.noteNewRecentDocumentURL(url)
                     recentPhotos = NSDocumentController.shared.recentDocumentURLs
                 }
+                // Keep the previous render until the engine accepts this photo.
+                displayImage = placeholder
                 applyStoredFrame()
                 preload(neighbours)
                 loadOriginal(of: url, after: neighbours.first.flatMap { decodedPhotos[$0] })
@@ -387,6 +387,7 @@ final class PhotoModel {
                 decodedPhotos[url] = nil
                 // A photo chosen since says how it went instead.
                 guard generation == opensStarted else { return }
+                onFailure?()
                 fail("Couldn't open “\(url.lastPathComponent)”", error, alert: true)
             }
         }
@@ -1274,7 +1275,7 @@ final class PhotoModel {
     // MARK: Saving and cancelling
 
     /// Not in crop mode, where the engine has all of the photo, whatever is marked to keep.
-    var canSave: Bool { photo != nil && engine != nil && savePhase == nil && !isCropping }
+    var canSave: Bool { !isLoading && photo != nil && engine != nil && savePhase == nil && !isCropping }
     var canCancel: Bool { savePhase != nil }
 
     /// Shows `panel` as a sheet on the key window (the photo's, unless the Log is in front), or on

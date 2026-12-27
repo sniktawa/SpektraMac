@@ -12,6 +12,25 @@ import UniformTypeIdentifiers
 /// its own on the one GPU.
 @Suite(.serialized)
 final class PhotoModelTests {
+    @Test func failedLibraryOpenRestoresSelection() async throws {
+        let model = try await makeModel()
+        let library = LibraryModel(photos: model, project: folder.appending(path: "Test.spektraproject"))
+        let first = try photo(named: "1.jpg", width: 300, height: 200)
+        let broken = folder.appending(path: "2.jpg")
+        try Data("broken".utf8).write(to: broken)
+        await library.importPhotos([first, broken], edit: true)
+        try await until { !model.isLoading }
+        let original = try #require(library.currentID)
+        let bad = try #require(library.items.first { $0.name == "2.jpg" })
+        library.selection = [bad.id]
+        library.edit(bad)
+        #expect(!library.canApplyPreset && !library.canCopyEdits)
+        try await until { !model.isLoading }
+        #expect(model.failure != nil && model.photo?.url == first)
+        #expect(library.currentID == original && library.primarySelection == original)
+        #expect(library.selection == [original])
+    }
+
     /// The test's photos, presets and settings, removed after.
     private let folder = URL.temporaryDirectory.appending(path: "PhotoModelTests-\(UUID().uuidString)")
     /// The test's settings: a suite named by a path is kept there, in the test's folder, not with
@@ -348,11 +367,15 @@ final class PhotoModelTests {
         let model = try await makeModel()
         let first = try photo(named: "First.jpg", width: 6000, height: 4000)
         let second = try photo(named: "Second.jpg", width: 6000, height: 4000)
+        // The second is opened as the first goes to the engine, and the engine starts on the first
+        // only once the second is read too: so it opens the second straight after, before the
+        // first's preview is asked for, however fast or busy the Mac.
+        let held = await hold(try #require(model.engine))
+        defer { held.signal() }
+        model.willOpenInEngine = { [weak model] url in
+            if url == first { model?.open(second) } else { held.signal() }
+        }
         model.open(first)
-        // Long enough for the first to be decoded (Core Image decodes as the engine opens it), not
-        // for the engine to have opened it. Any sooner, and the second replaces it before it opens.
-        try await Task.sleep(for: .milliseconds(50) * Self.slowdown)
-        model.open(second)
         try await until { !model.isLoading && model.log.contains { $0.message.hasPrefix("Rendered preview") } }
         let messages = model.log.map(\.message)
         #expect(messages.contains { $0.hasPrefix("Opened First.jpg") }, "\(messages)")
@@ -650,6 +673,24 @@ final class PhotoModelTests {
     /// and the engine run 5–10× slower (#322), else 1. Its runtime is loaded only into a build made
     /// with it.
     private static let slowdown = dlsym(dlopen(nil, RTLD_NOW), "__tsan_init") == nil ? 1 : 10
+
+    /// Holds `engine` until the semaphore returned is signalled: from when this returns, the engine
+    /// starts on nothing else, as it does one thing at a time. Signal it once the work the test
+    /// needs in its queue is there (#444).
+    private func hold(_ engine: Engine) async -> DispatchSemaphore {
+        let released = DispatchSemaphore(value: 0)
+        await withCheckedContinuation { holding in
+            Task.detached { await Self.wait(on: engine, until: released, saying: holding) }
+        }
+        return released
+    }
+
+    /// Says through `holding` that it holds `engine`, then holds it until `released` is signalled.
+    private static func wait(on engine: isolated Engine, until released: DispatchSemaphore,
+                             saying holding: CheckedContinuation<Void, Never>) {
+        holding.resume()
+        released.wait()
+    }
 
     private struct TimedOut: Error {}
 

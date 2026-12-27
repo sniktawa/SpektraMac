@@ -66,7 +66,7 @@ struct ContentView: View {
                         }
                     }
                     .frame(maxHeight: .infinity, alignment: .top)
-                    .disabled(model.showsOriginal || model.isCropping)
+                    .disabled(model.isLoading || model.showsOriginal || model.isCropping)
                 }
                 .background(HostingViewName(name: "Settings"))
                 .inspectorColumnWidth(290)
@@ -283,7 +283,7 @@ private struct ShowPicker: View {
         .pickerStyle(.segmented)
         // A slide has no print, so the switch is greyed out on Film: a segment of its own greyed
         // out (`selectionDisabled`) looks no different in macOS 26's toolbar.
-        .disabled(model.showsOriginal || model.isSlideFilm || model.isCropping)
+        .disabled(model.isLoading || model.showsOriginal || model.isSlideFilm || model.isCropping)
         .help(model.isSlideFilm
               ? "A slide is viewed directly, so it has no print. Choose a negative film to see one printed."
               : "Print: the film printed on the paper. Film: the developed negative, or the slide itself.")

@@ -111,6 +111,7 @@ final class LibraryModel {
     /// What the library is doing, for the status bar.
     var status = ""
     private(set) var isImporting = false
+    private var presentingImport = false
 
     let photos: PhotoModel
     let presets = PresetLibrary()
@@ -128,12 +129,12 @@ final class LibraryModel {
     private static let lastProjectKey = "lastProjectBookmark"
     nonisolated static let thumbnailPixels = 480
 
-    init(photos: PhotoModel) {
+    init(photos: PhotoModel, project: URL? = nil) {
         self.photos = photos
-        projectURL = AppDelegate.isUITesting
+        projectURL = project ?? (AppDelegate.isUITesting
             ? URL.temporaryDirectory.appending(path: "UITest-\(UUID()).spektraproject")
-            : Self.defaultProjectURL
-        if !AppDelegate.isUITesting, let data = UserDefaults.standard.data(forKey: Self.lastProjectKey), let url = Self.resolve(data) {
+            : Self.defaultProjectURL)
+        if project == nil, !AppDelegate.isUITesting, let data = UserDefaults.standard.data(forKey: Self.lastProjectKey), let url = Self.resolve(data) {
             projectURL = url
         }
         load(from: projectURL)
@@ -177,7 +178,17 @@ final class LibraryModel {
         let neighbours = shown.firstIndex(where: { $0.id == item.id }).map { index in
             [index + 1, index - 1].filter(shown.indices.contains).compactMap { self.url(of: shown[$0]) }
         } ?? []
-        photos.open(url, controls: controls, exposure: item.savedExposure, placeholder: thumbnails[item.id], preloading: neighbours)
+        photos.open(url, controls: controls, exposure: item.savedExposure, placeholder: thumbnails[item.id], preloading: neighbours) { [weak self] in
+            guard let self, currentID == item.id else { return }
+            currentID = photos.photo.flatMap { photo in itemIndex(for: photo.url).map { items[$0].id } }
+            guard step == .edit else { return }
+            if let currentID {
+                primarySelection = currentID
+                if !selection.contains(currentID) { selection = [currentID] }
+            } else {
+                step = .importing
+            }
+        }
         step = .edit
     }
 
@@ -217,8 +228,39 @@ final class LibraryModel {
 
     /// Asks for photos or folders of them with the standard Open panel, which previews them
     /// (Quick Look with the space bar, thumbnails in its gallery view).
+    var showsImportOptions = false
+    private(set) var editAfterImport = false
+    var browseAfterDismiss = false
+
+    // Finder can block the system panel while inspecting a hard-mounted NFS folder.
+    // Consult the cached mount table only. Never probe a possibly stalled share here.
+    static var hasNFSMount: Bool {
+        var mounts: UnsafeMutablePointer<statfs>?
+        let count = getmntinfo_r_np(&mounts, MNT_NOWAIT)
+        guard count > 0, let mounts else { return false }
+        defer { free(mounts) }
+        return UnsafeBufferPointer(start: mounts, count: Int(count)).contains { entry in
+            withUnsafeBytes(of: entry.f_fstypename) { $0.starts(with: Array("nfs".utf8) + [0]) }
+        }
+    }
+
     func presentImport(edit: Bool = false) {
+        guard !presentingImport, !isImporting, !showsImportOptions else { return }
+        editAfterImport = edit
+        if Self.hasNFSMount {
+            showsImportOptions = true
+        } else {
+            browseForPhotos()
+        }
+    }
+
+    func browseForPhotos() {
+        let edit = editAfterImport
+        guard !presentingImport, !isImporting else { return }
+        presentingImport = true
         let panel = NSOpenPanel()
+        // Avoid restoring a disconnected network folder in the system picker.
+        panel.directoryURL = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
         panel.title = "Import Photos"
         panel.prompt = "Import"
         panel.message = "Choose photos, or folders of them. Press the space bar to preview a photo."
@@ -227,6 +269,7 @@ final class LibraryModel {
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = [.image, .rawImage, .folder]
         Task {
+            defer { presentingImport = false }
             let response = if let window = NSApp.keyWindow {
                 await panel.beginSheetModal(for: window)
             } else {
@@ -353,15 +396,19 @@ final class LibraryModel {
     /// The file a bookmark points to, with access started for the rest of the session.
     nonisolated private static func resolve(_ bookmark: Data) -> URL? {
         var stale = false
-        if let url = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, bookmarkDataIsStale: &stale) {
+        if let url = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI, .withoutMounting], bookmarkDataIsStale: &stale) {
             _ = url.startAccessingSecurityScopedResource()
             return url
         }
-        return try? URL(resolvingBookmarkData: bookmark, options: [], bookmarkDataIsStale: &stale)
+        return try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting], bookmarkDataIsStale: &stale)
     }
 
     /// The item the open photo's file belongs to.
     private func itemIndex(for url: URL) -> Int? {
+        // Slider updates usually refer to the open photo.
+        if let currentID, resolvedURLs[currentID] == url {
+            return items.firstIndex { $0.id == currentID }
+        }
         let path = url.standardizedFileURL.path(percentEncoded: false)
         if let id = resolvedURLs.first(where: { $0.value.standardizedFileURL.path(percentEncoded: false) == path })?.key {
             return items.firstIndex { $0.id == id }
@@ -383,17 +430,20 @@ final class LibraryModel {
         guard thumbnails[item.id] == nil, !loadingThumbnails.contains(item.id) else { return }
         loadingThumbnails.insert(item.id)
         let id = item.id
-        let url = url(of: item)
+        let bookmark = item.bookmark
         Task {
-            let image = await Task.detached(priority: .utility) {
-                Self.readThumbnail(for: id) ?? url.flatMap { Self.makeThumbnail(of: $0) }
-            }.value
-            loadingThumbnails.remove(id)
-            guard let image else { return }
-            thumbnails[id] = image
-            if Self.readThumbnail(for: id) == nil {
+            defer { loadingThumbnails.remove(id) }
+            // Browsing cached photos shouldn't open their drives or decode each JPEG twice.
+            let image = await Task.detached(priority: .utility) { () -> CGImage? in
+                if let cached = Self.readThumbnail(for: id) { return cached }
+                guard let url = Self.resolve(bookmark) else { return nil }
+                defer { url.stopAccessingSecurityScopedResource() }
+                guard let image = Self.makeThumbnail(of: url) else { return nil }
                 Self.writeThumbnail(image, for: id)
-            }
+                return image
+            }.value
+            guard let image, thumbnails[id] == nil, items.contains(where: { $0.id == id }) else { return }
+            thumbnails[id] = image
         }
     }
 
@@ -401,12 +451,12 @@ final class LibraryModel {
     /// the photo's own, two at a time (each reads the whole file, seconds for a TIFF on a NAS),
     /// pausing while a photo opens in Edit so it doesn't wait on them.
     private func makeThumbnails(_ jobs: [(LibraryItem.ID, URL)]) async {
+        loadingThumbnails.formUnion(jobs.map(\.0))
         for (id, url) in jobs {
             if let quick = await Task.detached(priority: .userInitiated, operation: { Self.scannerThumbnail(of: url) }).value {
                 thumbnails[id] = quick
             }
         }
-        loadingThumbnails.formUnion(jobs.map(\.0))
         var pending = jobs[...]
         var running = 0
         await withTaskGroup(of: (LibraryItem.ID, CGImage?).self) { group in
@@ -479,7 +529,7 @@ final class LibraryModel {
 
     nonisolated private static func readThumbnail(for id: UUID) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(thumbnailURL(for: id) as CFURL, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
     nonisolated private static func writeThumbnail(_ image: CGImage, for id: UUID) {

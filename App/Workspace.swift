@@ -35,6 +35,14 @@ struct WorkspaceView: View {
             }
         }
         .sheet(item: Bindable(library).groupsSheet) { GroupsSheetView(purpose: $0) }
+        .sheet(isPresented: Bindable(library).showsImportOptions, onDismiss: {
+            if library.browseAfterDismiss {
+                library.browseAfterDismiss = false
+                library.browseForPhotos()
+            }
+        }) {
+            ImportOptions().environment(library)
+        }
         // Here rather than in Edit, so pasting edits and presets in Import can be undone too.
         .onChange(of: undoManager, initial: true) { _, undoManager in
             library.photos.undoManager = undoManager
@@ -46,6 +54,41 @@ struct WorkspaceView: View {
         } message: { failure in
             Text(failure.message)
         }
+    }
+}
+
+private struct ImportOptions: View {
+    @Environment(LibraryModel.self) private var library
+    @Environment(\.dismiss) private var dismiss
+    @State private var targeted = false
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Label("Import Photos", systemImage: "photo.stack").font(.title2.bold())
+            Text("Drag photos or folders here from Finder")
+                .frame(maxWidth: .infinity, minHeight: 96)
+                .background(.tint.opacity(targeted ? 0.18 : 0.05), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(.secondary, style: StrokeStyle(dash: [5])))
+                .dropDestination(for: URL.self) { urls, _ in
+                    guard !urls.isEmpty else { return false }
+                    let edit = library.editAfterImport
+                    dismiss()
+                    Task { await library.importPhotos(urls, edit: edit) }
+                    return true
+                } isTargeted: { targeted = $0 }
+            Text("A network drive is mounted. If it stops responding, Browse can freeze while macOS checks folders. Drag local files here to skip that check.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Browse…") {
+                    library.browseAfterDismiss = true
+                    dismiss()
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 420)
     }
 }
 
