@@ -8,7 +8,7 @@ private let lutCells = (0..<192).flatMap { i in
     (0..<192).map { j in quadToTri(SIMD2(Double(i) / 191, Double(j) / 191)) }
 }
 
-@Test(arguments: ["D55", "T"])
+@Test(.tags(.parity), arguments: ["D55", "T"])
 func locusDistanceMatchesPython(illuminant: String) throws {
     let tables = try Tables.load()
     let white = tables.chromaticity(of: tables.illuminants[illuminant]!)
@@ -20,7 +20,7 @@ func locusDistanceMatchesPython(illuminant: String) throws {
     expectParity(difference.maxRelative, below: 1e-6, "locus distance max rel", case: illuminant)
 }
 
-@Test func insideLocusMatchesMatplotlib() throws {
+@Test(.tags(.parity)) func insideLocusMatchesMatplotlib() throws {
     // Inside the visible gamut ⇔ normalised distance below 1, from any interior white.
     let tables = try Tables.load()
     let white = tables.chromaticity(of: tables.illuminants["D55"]!)
@@ -33,7 +33,7 @@ func locusDistanceMatchesPython(illuminant: String) throws {
     #expect(mismatches.isEmpty)
 }
 
-@Test(arguments: ["sRGB", "ProPhoto RGB"])
+@Test(.tags(.parity), arguments: ["sRGB", "ProPhoto RGB"])
 func outputCompressionMatchesPython(space: String) throws {
     let tables = try Tables.load()
     let suffix = space.split(separator: " ")[0]
@@ -61,7 +61,7 @@ func outputCompressionMatchesPython(space: String) throws {
 }
 
 /// The scanned RGB of every golden case through its run's output gamut compression.
-@Test(arguments: goldenCases)
+@Test(.tags(.parity), arguments: goldenCases)
 func outputCompressionMatchesPythonOnScans(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     let tables = try Tables.load()
@@ -78,7 +78,7 @@ func outputCompressionMatchesPythonOnScans(caseName: String) throws {
 /// The `compress_cam16ucs` kernel on the golden samples, against Python and the f64 reference, on
 /// the samples the scan can produce: XYZ ≥ 0 (it floors XYZ at 1e-10). Negative luminance is
 /// outside CAM16's domain, where float and f64 diverge (down to which samples come out NaN).
-@Test(arguments: ["sRGB", "ProPhoto RGB"])
+@Test(.tags(.parity), arguments: ["sRGB", "ProPhoto RGB"])
 func outputCompressionKernelMatchesPython(space: String) throws {
     let tables = try Tables.load()
     let gpu = try GPU()
@@ -110,7 +110,7 @@ func outputCompressionKernelMatchesPython(space: String) throws {
 }
 
 /// The kernel on every golden case's scanned RGB.
-@Test(arguments: goldenCases)
+@Test(.tags(.parity), arguments: goldenCases)
 func outputCompressionKernelMatchesPythonOnScans(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     let tables = try Tables.load()

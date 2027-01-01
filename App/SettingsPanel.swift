@@ -22,6 +22,7 @@ struct SettingsPanel: View {
 
     var body: some View {
         @Bindable var model = model
+        let _ = Evaluations.areLogged ? Self._logChanges() : ()
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
                 switch category {
@@ -611,6 +612,8 @@ private struct ChoiceMenu<Value: Hashable>: NSViewRepresentable {
         var measured: (selected: String, size: CGSize)?
         /// The controls the menu opened with, while it's open.
         private var opened: Controls?
+        /// The photo they're of.
+        private var photo: PhotoModel.Photo.ID?
         private var chosen: Value?
         var isOpen: Bool { opened != nil }
 
@@ -618,8 +621,21 @@ private struct ChoiceMenu<Value: Hashable>: NSViewRepresentable {
             self.parent = parent
         }
 
+        /// The controls to choose from, while the menu is open: those it opened with, or those
+        /// of a photo that has opened under it since, as that one opened. The first photo's
+        /// would put its look on the second.
+        private func controlsToChooseFrom() -> Controls? {
+            guard opened != nil else { return nil }
+            if photo != parent.model.photo?.id {
+                photo = parent.model.photo?.id
+                opened = parent.controls
+            }
+            return opened
+        }
+
         func menuWillOpen(_ menu: NSMenu) {
             opened = parent.controls
+            photo = parent.model.photo?.id
             chosen = nil
             // What the pointer shows and what's chosen undo in one step.
             parent.model.beginChange()
@@ -631,7 +647,7 @@ private struct ChoiceMenu<Value: Hashable>: NSViewRepresentable {
         }
 
         func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
-            guard let opened else { return }
+            guard let opened = controlsToChooseFrom() else { return }
             show(item?.representedObject as? Value, from: opened)
         }
 
@@ -643,7 +659,7 @@ private struct ChoiceMenu<Value: Hashable>: NSViewRepresentable {
             parent.model.stopPreloading()
             // The pop-up sends its action as the menu closes: settle once both have run.
             DispatchQueue.main.async { [self] in
-                guard let opened else { return }
+                guard let opened = controlsToChooseFrom() else { return }
                 self.opened = nil
                 show(chosen, from: opened)
                 parent.model.endChange()

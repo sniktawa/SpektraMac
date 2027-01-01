@@ -3,7 +3,7 @@ import Metal
 import Testing
 @testable import SpektraEngine
 
-@Test(arguments: goldenCases)
+@Test(.tags(.parity), arguments: goldenCases)
 func preprocessMatchesRGBPre(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     let tables = try Tables.load()
@@ -24,7 +24,7 @@ func preprocessMatchesRGBPre(caseName: String) throws {
     expectParity(difference.maxRelative, below: 1e-4, "rgb_pre max rel", case: caseName)
 }
 
-@Test func transferFunctionsMatchColourScience() throws {
+@Test(.tags(.logic)) func transferFunctionsMatchColourScience() throws {
     // colour.cctf_decoding(v, function=...) for each space's transfer function.
     let tables = try Tables.load()
     let cases: [(String, [Double], [Double])] = [
@@ -45,7 +45,7 @@ func preprocessMatchesRGBPre(caseName: String) throws {
     }
 }
 
-@Test(arguments: ["kodak_portra_400", "kodak_vision3_500t", "fujifilm_velvia_100"])
+@Test(.tags(.parity), arguments: ["kodak_portra_400", "kodak_vision3_500t", "fujifilm_velvia_100"])
 func rawLUTMatchesPython(film: String) throws {
     var parameters = Parameters()
     parameters.io.inputGamutCompress.active = false
@@ -57,7 +57,7 @@ func rawLUTMatchesPython(film: String) throws {
 }
 
 /// The LUT each golden run actually used: gamut compression baked in.
-@Test(arguments: goldenCases.filter { $0.hasPrefix("chart") })
+@Test(.tags(.parity), arguments: goldenCases.filter { $0.hasPrefix("chart") })
 func filmingLUTMatchesPython(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     let lut = filmingTCLUT(film: try Profile.load(golden.film), parameters: golden.params, tables: try Tables.load(),
@@ -68,7 +68,7 @@ func filmingLUTMatchesPython(caseName: String) throws {
 }
 
 /// Chart: per-pixel (lut_mode). Photo: sRGB decoding, auto-exposed input, scatter and halation.
-@Test(arguments: goldenCases)
+@Test(.tags(.parity), arguments: goldenCases)
 func exposeMatchesLogEFilm(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     let gpu = try GPU()
@@ -88,7 +88,7 @@ func exposeMatchesLogEFilm(caseName: String) throws {
                  case: caseName)
 }
 
-@Test func boostHighlightsMatchesPython() throws {
+@Test(.tags(.parity)) func boostHighlightsMatchesPython() throws {
     let gpu = try GPU()
     let x = try golden("primitives", "boost_x")
     let input = gpu.upload(rgb: x.values, width: x.shape[1], height: x.shape[0])
@@ -99,7 +99,7 @@ func exposeMatchesLogEFilm(caseName: String) throws {
     expectParity(difference.maxRelative, below: 2e-6, "max rel")  // fast maths functions
 }
 
-@Test func halationMatchesPythonAtFullResolutionScale() throws {
+@Test(.tags(.parity)) func halationMatchesPythonAtFullResolutionScale() throws {
     // Portra 400's digested halation at a 5 µm pixel: σ_h = 13 px, so the IIR path runs too.
     let halation = try GoldenCase("photo-kodak_portra_400-kodak_portra_endura").params.filmRender.halation
     let gpu = try GPU()
@@ -114,7 +114,7 @@ func exposeMatchesLogEFilm(caseName: String) throws {
 
 /// Each family on bright dots and a bar (`tools/golden.py`): under the radius cap with a core under a
 /// pixel, at the full-resolution scale, at a wider spatial scale, and both warmths.
-@Test(arguments: [("glimmerglass", 0.05, 1.0, 0.0, 60.0), ("black_pro_mist", 0.75, 1.0, 0.3, 5.0),
+@Test(.tags(.parity), arguments: [("glimmerglass", 0.05, 1.0, 0.0, 60.0), ("black_pro_mist", 0.75, 1.0, 0.3, 5.0),
                   ("pro_mist", 1.0, 1.5, 0.0, 20.0), ("cinebloom", 2.0, 1.0, -0.6, 40.0)])
 func diffusionFilterMatchesPython(family: String, strength: Double, spatialScale: Double, haloWarmth: Double,
                                   pixelSizeUm: Double) throws {
@@ -130,7 +130,7 @@ func diffusionFilterMatchesPython(family: String, strength: Double, spatialScale
 
 /// The same cases convolved at half the scale, as images over ``GPU/maxFFTSamples`` are: how far
 /// the reduced glow is from Python's.
-@Test(arguments: [("glimmerglass", 0.05, 1.0, 0.0, 60.0), ("black_pro_mist", 0.75, 1.0, 0.3, 5.0),
+@Test(.tags(.parity), arguments: [("glimmerglass", 0.05, 1.0, 0.0, 60.0), ("black_pro_mist", 0.75, 1.0, 0.3, 5.0),
                   ("pro_mist", 1.0, 1.5, 0.0, 20.0), ("cinebloom", 2.0, 1.0, -0.6, 40.0)])
 func reducedDiffusionFilterStaysClose(family: String, strength: Double, spatialScale: Double, haloWarmth: Double,
                                       pixelSizeUm: Double) throws {
@@ -152,7 +152,7 @@ func reducedDiffusionFilterStaysClose(family: String, strength: Double, spatialS
     expectParity(difference.meanAbsolute, below: 0.05, "mean abs", case: family)
 }
 
-@Test(arguments: goldenCases.filter { $0.hasPrefix("photo") })
+@Test(.tags(.parity), arguments: goldenCases.filter { $0.hasPrefix("photo") })
 func halationPresetMatchesDigest(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     var parameters = Parameters()
@@ -161,7 +161,7 @@ func halationPresetMatchesDigest(caseName: String) throws {
     #expect(parameters.filmRender.halation.halationFirstSigmaUm == golden.params.filmRender.halation.halationFirstSigmaUm)
 }
 
-@Test(arguments: goldenCases)
+@Test(.tags(.parity), arguments: goldenCases)
 func developMatchesPythonWithoutCouplers(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     let gpu = try GPU()
@@ -179,7 +179,7 @@ func developMatchesPythonWithoutCouplers(caseName: String) throws {
 }
 
 /// Chart: couplers without diffusion (lut_mode). Photo: with the inhibitor diffusion blur.
-@Test(arguments: goldenCases)
+@Test(.tags(.parity), arguments: goldenCases)
 func developMatchesCMYFilm(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     let gpu = try GPU()
@@ -195,7 +195,7 @@ func developMatchesCMYFilm(caseName: String) throws {
     expectParity(difference.maxAbsolute, below: hasPhotoEffects(caseName) ? 5e-2 : 4e-6, "cmy_film max abs", case: caseName)
 }
 
-@Test(arguments: goldenCases.filter { $0.hasPrefix("photo") })
+@Test(.tags(.parity), arguments: goldenCases.filter { $0.hasPrefix("photo") })
 func couplerSettingsMatchDigest(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     var parameters = Parameters()
@@ -208,7 +208,7 @@ func couplerSettingsMatchDigest(caseName: String) throws {
 }
 
 /// The filming chain end to end from the golden input: rgb_in → rgb_pre → log_e_film → cmy_film.
-@Test(arguments: goldenCases)
+@Test(.tags(.parity), arguments: goldenCases)
 func filmingChainMatchesCMYFilm(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     let gpu = try GPU()
@@ -227,7 +227,7 @@ func filmingChainMatchesCMYFilm(caseName: String) throws {
 /// Grain's particle model against Python's on uniform density patches (both random, so per patch
 /// and channel the mean and standard deviation compare): 8 levels from 2 % to 98 % of each
 /// channel's maximum density, at 5 µm pixels, without the blurs and micro-structure.
-@Test(arguments: ["kodak_portra_400", "fujifilm_velvia_100"])
+@Test(.tags(.parity), arguments: ["kodak_portra_400", "fujifilm_velvia_100"])
 func grainParticlesMatchPythonStatistics(film: String) throws {
     var parameters = Parameters()
     parameters.filmRender.grain.blur = 0
@@ -286,7 +286,7 @@ private func statistics(_ values: [Float], width: Int, columns: Range<Int>, chan
 /// Grain complete with the default parameters (dye clouds, final blur) against Python's: mean and
 /// RMS granularity (the density's standard deviation) per patch and channel, on 4 uniform
 /// patches (10 % to 90 % of each channel's maximum) at 5 µm pixels.
-@Test(arguments: ["kodak_portra_400", "fujifilm_velvia_100"])
+@Test(.tags(.parity), arguments: ["kodak_portra_400", "fujifilm_velvia_100"])
 func grainMatchesPythonStatistics(film: String) throws {
     let (ours, python, width, _) = try grainField("full", film: film, pixelSizeUm: 5)
     var worst = (mean: 0.0, deviation: 0.0)
@@ -308,7 +308,7 @@ func grainMatchesPythonStatistics(film: String) throws {
 /// Grain's power spectrum against Python's on a 512 × 512 uniform field (Portra, 50 %, 5 µm): the
 /// periodograms of every row and column (the grain is isotropic) summed in 8 bands of 32
 /// frequencies up to Nyquist.
-@Test func grainPowerSpectrumMatchesPython() throws {
+@Test(.tags(.parity)) func grainPowerSpectrumMatchesPython() throws {
     let (ours, python, width, _) = try grainField("field", film: "kodak_portra_400", pixelSizeUm: 5)
     let dft = try vDSP.DiscreteFourierTransform(count: width, direction: .forward, transformType: .complexComplex,
                                                 ofType: Double.self)
@@ -338,7 +338,7 @@ func grainMatchesPythonStatistics(film: String) throws {
 
 /// Grain with the micro-structure on (0.4 µm pixels: clumping σ 0.075, blurred 0.5 px) against
 /// Python's: mean and RMS granularity per channel over a 256 × 256 uniform field.
-@Test func grainMicroStructureMatchesPython() throws {
+@Test(.tags(.parity)) func grainMicroStructureMatchesPython() throws {
     let (ours, python, width, _) = try grainField("micro", film: "kodak_portra_400", pixelSizeUm: 0.4)
     for channel in 0..<3 {
         let a = statistics(ours, width: width, columns: 0..<width, channel: channel)

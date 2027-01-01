@@ -35,6 +35,11 @@ From the release after 1.3:
 - An assistive app can set a slider under Options, or a strip such as Exposure, to any value: it lands on the nearest
   step, as a typed value or a drag does.
 - Increase Contrast makes the sliders' fill and value line stronger.
+- With several photos open, VoiceOver finds the strip of thumbnails as one item, Photos, which says the open photo's
+  name and its place among them, such as "IMG_0042.jpg, 3 of 12". Its increment and decrement go to the next and the
+  previous photo, as the arrow keys do with Full Keyboard Access, and View › Next Photo (⌘]) and Previous Photo (⌘[)
+  from anywhere. With Reduce Motion on, the thumbnails don't grow under the pointer, and the strip goes to the
+  photo chosen at once, without gliding.
 
 This is new, so reports are especially welcome.
 
@@ -43,6 +48,8 @@ This is new, so reports are especially welcome.
 - Holding a Burn slider to see what burns, and pointing at a metering mark's dot to see what it meters, need a
   pointer: VoiceOver, Full Keyboard Access and Switch Control can't hold or point at a control.
   The settings themselves work; only those previews are out of reach.
+- The thumbnails of the photos open together grow only under a pointer. Without one they stay small: VoiceOver
+  names each photo as it goes through them, but nothing shows them larger short of opening them.
 - With Full Keyboard Access, the arrow keys step the Exposure strip a tenth of a stop at a time and don't stop on a
   metering mark: putting the exposure on a mark takes a click on its dot, or VoiceOver's actions.
 - What each metering mark meters shows in the bubble of its dot, with the pointer on it, and whether the exposure is

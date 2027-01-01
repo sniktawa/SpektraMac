@@ -16,7 +16,7 @@ private func bottomHalfRegions(faces: [CGRect] = []) -> MeteringRegions {
 }
 
 /// Centre-weighted is Spektrafilm's auto-exposure, whatever Vision found; As shot is 0.
-@Test func centreWeightedIsSpektrafilmsMeter() throws {
+@Test(.tags(.parity)) func centreWeightedIsSpektrafilmsMeter() throws {
     let image = try SpektraEngineTests.golden("photo-kodak_portra_400-kodak_portra_endura", "rgb_in").image
     let space = try Tables.load().colourSpaces["sRGB"]!
     let luminance = image.pixels.withUnsafeBufferPointer {
@@ -32,7 +32,7 @@ private func bottomHalfRegions(faces: [CGRect] = []) -> MeteringRegions {
 
 /// People in shade under a bright sky: People meters them to mid-grey, where Centre-weighted
 /// leaves them dark.
-@Test func peopleInShadeReadBrighter() {
+@Test(.tags(.logic)) func peopleInShadeReadBrighter() {
     let readings = MeteringReadings(luminance: split(top: 2, bottom: 0.02), width: 40, height: 30,
                                     regions: bottomHalfRegions())
     let shade = -log2(0.02 / 0.184)
@@ -43,14 +43,14 @@ private func bottomHalfRegions(faces: [CGRect] = []) -> MeteringRegions {
 
 /// People under a skylight in a dark room read darker than Centre-weighted: the marks are true
 /// readings, darker or brighter.
-@Test func spotlitPeopleReadDarker() {
+@Test(.tags(.logic)) func spotlitPeopleReadDarker() {
     let readings = MeteringReadings(luminance: split(top: 0.005, bottom: 1), width: 40, height: 30,
                                     regions: bottomHalfRegions())
     #expect(readings.ev[MeteringMark.people.rawValue]! < readings.ev[MeteringMark.centreWeighted.rawValue]! - 0.9)
 }
 
 /// A mark Vision found nothing for has no reading, so no dot; As shot and Centre-weighted always do.
-@Test func marksWithNothingFoundHaveNoReading() {
+@Test(.tags(.logic)) func marksWithNothingFoundHaveNoReading() {
     let nothing = WeightMap(values: Array(repeating: 0, count: 16), width: 4, height: 4)
     let none = MeteringReadings(luminance: split(top: 2, bottom: 0.02), width: 40, height: 30,
                                 regions: MeteringRegions(objects: nothing, people: nothing, faces: []))
@@ -58,7 +58,7 @@ private func bottomHalfRegions(faces: [CGRect] = []) -> MeteringRegions {
 }
 
 /// Vision's face boxes have their origin at the lower left; the weights' first row is the top.
-@Test func faceBoxesWeightTheRightCorner() {
+@Test(.tags(.logic)) func faceBoxesWeightTheRightCorner() {
     let topLeft = CGRect(x: 0, y: 0.75, width: 0.25, height: 0.25)
     let weights = bottomHalfRegions(faces: [topLeft]).weights(for: .faces, width: 8, height: 8)
     #expect(weights[0] == 1 && weights[1 * 8 + 1] == 1)  // top-left corner
@@ -70,7 +70,7 @@ extension PhotoOpeningTests {
     /// Opening the golden portrait, its sides brightened like a bright background, finds her face and
     /// reads it brighter than the frame; choosing the Faces mark re-renders, as the exposure is part
     /// of what the engine keeps between renders.
-    @Test func openingAPortraitFindsTheFace() async throws {
+    @Test(.tags(.parity)) func openingAPortraitFindsTheFace() async throws {
         let image = try SpektraEngineTests.golden("photo-kodak_portra_400-kodak_portra_endura", "rgb_in").image
         let backlit = image.pixels.enumerated().map { index, value in
             let column = index / 3 % image.width

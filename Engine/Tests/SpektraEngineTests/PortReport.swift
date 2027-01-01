@@ -8,7 +8,7 @@ import Testing
 /// `SPEKTRA_PORT_REPORT` names, run on the same input as its Python step, timed (best of 5 after a
 /// warm-up run), its output written as `<case>/mac.npy` and the times to `mac.json`. Without the
 /// variable it does nothing, so a normal test run passes it.
-@Test func portReport() throws {
+@Test(.tags(.parity)) func portReport() throws {
     guard let path = ProcessInfo.processInfo.environment["SPEKTRA_PORT_REPORT"] else { return }
     let folder = URL(filePath: path)
     let cases = try JSONDecoder().decode([PortCase].self, from: Data(contentsOf: folder.appending(component: "cases.json")))

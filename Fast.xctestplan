@@ -1,0 +1,51 @@
+{
+  "configurations" : [
+    {
+      "id" : "0580D2FC-1C02-4867-A07F-E3E81181FA97",
+      "name" : "Fast",
+      "options" : {
+
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "codeCoverage" : false,
+    "defaultTestExecutionTimeAllowance" : 120,
+    "environmentVariableEntries" : [
+      {
+        "key" : "MTL_DEBUG_LAYER",
+        "value" : "1"
+      },
+      {
+        "key" : "MTL_SHADER_VALIDATION",
+        "value" : "1"
+      },
+      {
+        "key" : "MTL_SHADER_VALIDATION_ABORT_ON_FAULT",
+        "value" : "1"
+      },
+      {
+        "key" : "SPEKTRA_GOLDEN_REQUIRED",
+        "value" : "1"
+      }
+    ],
+    "testTimeoutsEnabled" : true
+  },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:Engine",
+        "identifier" : "SpektraEngineTests",
+        "name" : "SpektraEngineTests"
+      }
+    },
+    {
+      "target" : {
+        "containerPath" : "container:SpektraMac.xcodeproj",
+        "identifier" : "5E0000000000000000000055",
+        "name" : "SpektraMacTests"
+      }
+    }
+  ],
+  "version" : 1
+}

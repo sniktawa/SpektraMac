@@ -24,7 +24,7 @@ private func rows(_ array: NPYArray) -> [SIMD3<Double>] {
 
 // Tolerances are relative to max(|reference|, 1): relative for large values, absolute below 1.
 
-@Test(arguments: ["interp_negative", "interp_positive"])
+@Test(.tags(.parity), arguments: ["interp_negative", "interp_positive"])
 func interpolationMatchesFastInterp(name: String) throws {
     let axis = try rows(golden("primitives", "\(name)_axis"))
     let values = try rows(golden("primitives", "\(name)_values"))
@@ -33,13 +33,13 @@ func interpolationMatchesFastInterp(name: String) throws {
     }
 }
 
-@Test func log10MatchesNumPy() throws {
+@Test(.tags(.parity)) func log10MatchesNumPy() throws {
     try checkPrimitive("log10", tolerance: 1e-6) { gpu, encoder, input, output in
         gpu.encodeLogExposure(on: encoder, input: input, output: output)
     }
 }
 
-@Test func matrixMatchesNumPy() throws {
+@Test(.tags(.parity)) func matrixMatchesNumPy() throws {
     let matrix = try rows(golden("primitives", "matmul_matrix"))
     try checkPrimitive("matmul", tolerance: 1e-6) { gpu, encoder, input, output in
         gpu.encodeMatrix(on: encoder, input: input, output: output, rows: matrix)

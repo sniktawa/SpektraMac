@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The LaunchAgent that runs tools/night.sh at 3:00 each night, in the maintainer's session: the UI tests
+     need it and the screen. /path/to/SpektraMac is the main checkout; CONTRIBUTING.md says how to install it. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>nainajnahO.SpektraMac.night</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/path/to/SpektraMac/tools/night.sh</string>
+    </array>
+    <!-- launchd's own PATH has no /opt/homebrew/bin, where gh is. -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>3</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+    <!-- Without it, launchd throttles an agent's CPU and disk, which the tests' time limits and measurements
+         would feel. -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardOutPath</key>
+    <string>/path/to/SpektraMac/.git/spektra-night.log</string>
+    <key>StandardErrorPath</key>
+    <string>/path/to/SpektraMac/.git/spektra-night.log</string>
+</dict>
+</plist>

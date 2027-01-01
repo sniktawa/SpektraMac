@@ -34,7 +34,7 @@ public struct RGBImage: Sendable {
     }
 
     /// Any file Core Image reads, upright, as Core Image's image of it: decoded as it's rendered
-    /// (``Engine/open(_:)`` renders it straight onto the GPU). Camera RAW files are developed
+    /// (``Engine/open(_:framed:)`` renders it straight onto the GPU). Camera RAW files are developed
     /// linearly, like Spektrafilm's RAW loader (rawpy with gamma 1 and no auto-brightening): white
     /// balance as shot, and no tone curve, shadow bias, baseline exposure or gamut mapping.
     public static func decode(contentsOf url: URL) throws -> CIImage {

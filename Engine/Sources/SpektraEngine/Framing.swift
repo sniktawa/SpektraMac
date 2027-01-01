@@ -3,8 +3,9 @@ import CoreImage
 
 /// How a photo is framed: turned a quarter at a time, straightened, and cropped. The crop is
 /// measured where all of the photo lies turned, from its top left: straightened, the photo turns
-/// about its middle there, and the crop keeps inside it.
-public struct Framing: Equatable, Sendable {
+/// about its middle there, and the crop keeps inside it. `Codable`, as the app keeps each photo's
+/// with its edit between launches.
+public struct Framing: Equatable, Sendable, Codable {
     /// Quarter turns to the left, 0 to 3.
     public private(set) var quarterTurns: Int
     /// Degrees the photo is turned to the right after its quarter turns, to straighten it.

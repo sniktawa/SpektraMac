@@ -36,6 +36,13 @@ struct LibraryItem: Codable, Identifiable, Hashable {
     /// The photo's settings (``Controls/preset()``), once changed in Edit; nil carries over the last.
     var controlsPreset: Data?
     var exposure: ProjectExposure?
+    /// Its stars, 1–5, a Pick or Reject flag and a colour label, for culling (Culling.swift): each
+    /// nil until it's set, and in projects saved before there were any.
+    var rating: Int?
+    var flag: Flag?
+    var label: ColorLabel?
+    /// How AI Cull scored it, 0 to 1 (AICull.swift): nil until it has.
+    var aiScore: Double?
 
     var savedExposure: ProjectExposure {
         if let exposure { return exposure }
@@ -86,13 +93,17 @@ final class LibraryModel {
     }
 
     enum Sort: String, CaseIterable, Identifiable {
-        case importDate = "Import Date", name = "File Name"
+        case importDate = "Import Date", name = "File Name", aiScore = "AI Score"
         var id: Self { self }
     }
 
     nonisolated static let projectExtension = "spektramac"
     /// macOS declares no type for project files, so the panels get a dynamic one.
     static let projectType = UTType(filenameExtension: projectExtension, conformingTo: .json) ?? .json
+    /// What the Open Project panel takes: a project file as macOS itself types one, by its extension
+    /// alone, which isn't the type above (that one says it's JSON, and the panel greyed projects
+    /// out for not matching it), with the type above and plain JSON files.
+    static let openableProjectTypes: [UTType] = [UTType(filenameExtension: projectExtension), projectType, UTType.json].compactMap { $0 }
 
     var step: WorkflowStep = .importing
     private(set) var projectName = "Default Project"
@@ -101,10 +112,31 @@ final class LibraryModel {
     var selection: Set<LibraryItem.ID> = []
     /// The most recently chosen thumbnail within a multiple selection.
     var primarySelection: LibraryItem.ID?
+    /// Navigate the visible grid without opening the editor or loading a full-size photo.
+    func moveInGrid(by offset: Int, among shown: [LibraryItem]) {
+        guard !shown.isEmpty else { return }
+        let index = shown.firstIndex { $0.id == primarySelection && selection.contains($0.id) }
+            ?? shown.firstIndex { selection.contains($0.id) }
+        let destination = index.map { $0 + offset } ?? 0
+        guard shown.indices.contains(destination) else { return }
+        let id = shown[destination].id
+        primarySelection = id
+        selection = [id]
+    }
+
     /// The photo open in Edit.
     private(set) var currentID: LibraryItem.ID?
     var filter: Filter = .all
     var sort: Sort = .importDate
+    /// The culling filters (Culling.swift): the least stars shown, 0 for any, the flags shown, and
+    /// the labels shown, none for any.
+    var minimumRating = 0
+    var flagFilter = FlagFilter.any
+    var labelFilter: Set<LibraryItem.ColorLabel> = []
+    /// Whether a rating, a flag or a label moves on to the next photo, as Lightroom's Auto Advance.
+    var autoAdvances = UserDefaults.standard.bool(forKey: "cullAutoAdvances") {
+        didSet { UserDefaults.standard.set(autoAdvances, forKey: "cullAutoAdvances") }
+    }
     /// The thumbnails' size in the grid, in points.
     var thumbnailSize: Double = 180
     private(set) var thumbnails: [LibraryItem.ID: CGImage] = [:]
@@ -115,6 +147,9 @@ final class LibraryModel {
 
     let photos: PhotoModel
     let presets = PresetLibrary()
+    /// AI Cull's run over the photos (AICull.swift), and whether its sheet is up.
+    let aiCull = AICull()
+    var showsAICull = false
     /// The edits Copy Edits took, for Paste.
     var copiedEdits: (controls: Controls, exposure: ProjectExposure, groups: Set<PhotoModel.Adjustment>)?
     /// The Copy Edits or Save Preset sheet, while it's up.
@@ -129,31 +164,44 @@ final class LibraryModel {
     private static let lastProjectKey = "lastProjectBookmark"
     nonisolated static let thumbnailPixels = 480
 
+    /// `project` is for the tests: a project file of their own, in place of the one open last.
     init(photos: PhotoModel, project: URL? = nil) {
         self.photos = photos
         projectURL = project ?? (AppDelegate.isUITesting
             ? URL.temporaryDirectory.appending(path: "UITest-\(UUID()).spektraproject")
             : Self.defaultProjectURL)
-        if project == nil, !AppDelegate.isUITesting, let data = UserDefaults.standard.data(forKey: Self.lastProjectKey), let url = Self.resolve(data) {
+        if project == nil, !AppDelegate.isUITesting, let data = UserDefaults.standard.data(forKey: Self.lastProjectKey),
+           let url = Self.resolve(data) {
             projectURL = url
         }
         load(from: projectURL)
         photos.onControlsChanged = { [weak self] url, controls, exposure in self?.store(controls, exposure: exposure, for: url) }
         photos.onFinishedRender = { [weak self] url, image in self?.storeRenderedThumbnail(image, for: url) }
+        // A photo opened without importing it isn't the project's: none of them is the open one.
+        photos.onPhotoOpened = { [weak self] url in
+            guard let self, itemIndex(for: url) == nil else { return }
+            currentID = nil
+        }
     }
 
     // MARK: Showing
 
     /// The photos the grid and the filmstrip show, filtered and sorted.
     var shownItems: [LibraryItem] {
-        let filtered = switch filter {
+        let byEdit = switch filter {
         case .all: items
         case .edited: items.filter(\.isEdited)
         case .unedited: items.filter { !$0.isEdited }
         }
+        let filtered = isFilteringByCull ? byEdit.filter { cullFiltersShow($0) } : byEdit
         return switch sort {
         case .importDate: filtered.sorted { ($0.importDate, $0.name) < ($1.importDate, $1.name) }
         case .name: filtered.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        // The best first, and those AI Cull hasn't scored last, by name.
+        case .aiScore: filtered.sorted {
+            let (one, other) = ($0.aiScore ?? -1, $1.aiScore ?? -1)
+            return one != other ? one > other : $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
         }
     }
 
@@ -178,7 +226,7 @@ final class LibraryModel {
         let neighbours = shown.firstIndex(where: { $0.id == item.id }).map { index in
             [index + 1, index - 1].filter(shown.indices.contains).compactMap { self.url(of: shown[$0]) }
         } ?? []
-        photos.open(url, controls: controls, exposure: item.savedExposure, placeholder: thumbnails[item.id], preloading: neighbours) { [weak self] in
+        photos.open(url, controls: controls, exposure: item.savedExposure, placeholder: thumbnail(for: item.id), preloading: neighbours) { [weak self] in
             guard let self, currentID == item.id else { return }
             currentID = photos.photo.flatMap { photo in itemIndex(for: photo.url).map { items[$0].id } }
             guard step == .edit else { return }
@@ -189,6 +237,12 @@ final class LibraryModel {
                 step = .importing
             }
         }
+        step = .edit
+    }
+
+    /// Shows Edit for photos opened together without importing them (File › Open Without
+    /// Importing…): they're on the toolbar's strip.
+    func showOpenedTogether() {
         step = .edit
     }
 
@@ -219,7 +273,10 @@ final class LibraryModel {
         } else if step == .importing, self.step == .edit, let currentItem {
             if !selection.contains(currentItem.id) { selection = [currentItem.id] }
             primarySelection = currentItem.id
-            if !shownItems.contains(where: { $0.id == currentItem.id }) { filter = .all }
+            if !shownItems.contains(where: { $0.id == currentItem.id }) {
+                filter = .all
+                clearCullFilters()
+            }
         }
         self.step = step
     }
@@ -240,7 +297,7 @@ final class LibraryModel {
         guard count > 0, let mounts else { return false }
         defer { free(mounts) }
         return UnsafeBufferPointer(start: mounts, count: Int(count)).contains { entry in
-            withUnsafeBytes(of: entry.f_fstypename) { $0.starts(with: Array("nfs".utf8) + [0]) }
+            withUnsafeBytes(of: entry.f_fstypename) { $0.starts(with: [110, 102, 115, 0]) }
         }
     }
 
@@ -327,6 +384,7 @@ final class LibraryModel {
         selection.subtract(ids)
         for id in ids {
             thumbnails[id] = nil
+            thumbnailCache.removeObject(forKey: id as NSUUID)
             resolvedURLs[id] = nil
             try? FileManager.default.removeItem(at: Self.thumbnailURL(for: id))
         }
@@ -418,12 +476,49 @@ final class LibraryModel {
 
     private func store(_ controls: Controls, exposure: Double, for url: URL) {
         guard let index = itemIndex(for: url), let preset = try? controls.preset() else { return }
-        items[index].exposure = ProjectExposure(offset: exposure)
-        items[index].controlsPreset = preset
+        var updated = items[index]
+        updated.exposure = ProjectExposure(offset: exposure)
+        updated.controlsPreset = preset
+        items[index] = updated
         scheduleSave()
     }
 
     // MARK: Thumbnails
+
+    // Keep visible cells pinned. Offscreen images are disposable, including after a large import.
+    @ObservationIgnored private let thumbnailCache: NSCache<NSUUID, CGImage> = {
+        let cache = NSCache<NSUUID, CGImage>()
+        cache.totalCostLimit = 96 << 20
+        return cache
+    }()
+    @ObservationIgnored private var visibleCells: [UUID: Int] = [:]
+
+    func thumbnail(for id: UUID) -> CGImage? {
+        thumbnails[id] ?? thumbnailCache.object(forKey: id as NSUUID)
+    }
+
+    private func cacheThumbnail(_ image: CGImage, for id: UUID) {
+        thumbnailCache.setObject(image, forKey: id as NSUUID, cost: image.bytesPerRow * image.height)
+        if visibleCells[id] != nil { thumbnails[id] = image }
+    }
+
+    func showThumbnail(for item: LibraryItem) {
+        visibleCells[item.id, default: 0] += 1
+        if let image = thumbnail(for: item.id) {
+            thumbnails[item.id] = image
+        } else {
+            loadThumbnail(for: item)
+        }
+    }
+
+    func hideThumbnail(_ id: UUID) {
+        if let count = visibleCells[id], count > 1 {
+            visibleCells[id] = count - 1
+        } else {
+            visibleCells[id] = nil
+            thumbnails[id] = nil
+        }
+    }
 
     /// Loads the thumbnails of `item` if it has none yet: the last render of its edit, else the photo.
     func loadThumbnail(for item: LibraryItem) {
@@ -442,8 +537,8 @@ final class LibraryModel {
                 Self.writeThumbnail(image, for: id)
                 return image
             }.value
-            guard let image, thumbnails[id] == nil, items.contains(where: { $0.id == id }) else { return }
-            thumbnails[id] = image
+            guard let image, thumbnail(for: id) == nil, items.contains(where: { $0.id == id }) else { return }
+            cacheThumbnail(image, for: id)
         }
     }
 
@@ -454,7 +549,7 @@ final class LibraryModel {
         loadingThumbnails.formUnion(jobs.map(\.0))
         for (id, url) in jobs {
             if let quick = await Task.detached(priority: .userInitiated, operation: { Self.scannerThumbnail(of: url) }).value {
-                thumbnails[id] = quick
+                cacheThumbnail(quick, for: id)
             }
         }
         var pending = jobs[...]
@@ -471,7 +566,7 @@ final class LibraryModel {
                 running -= 1
                 loadingThumbnails.remove(id)
                 if let image, items.contains(where: { $0.id == id }) {
-                    thumbnails[id] = image
+                    cacheThumbnail(image, for: id)
                     Task.detached(priority: .background) { Self.writeThumbnail(image, for: id) }
                 }
             }
@@ -485,7 +580,7 @@ final class LibraryModel {
         let id = items[index].id
         Task {
             guard let small = await Task.detached(priority: .utility, operation: { Self.reduced(image) }).value else { return }
-            thumbnails[id] = small
+            cacheThumbnail(small, for: id)
             Task.detached(priority: .background) { Self.writeThumbnail(small, for: id) }
         }
     }
@@ -495,6 +590,27 @@ final class LibraryModel {
         let thm = url.deletingPathExtension().appendingPathExtension("thm")
         guard let source = CGImageSourceCreateWithURL(thm as CFURL, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    /// Resolve the sandbox bookmark and decode away from the main actor. Never mount a drive
+    /// for a preview. Prefer an embedded camera preview when it has enough detail.
+    nonisolated static func importPreview(_ bookmark: Data, fullSize: Bool = false) -> CGImage? {
+        guard !Task.isCancelled, let url = resolve(bookmark) else { return nil }
+        defer { url.stopAccessingSecurityScopedResource() }
+        if fullSize { return try? PhotoModel.decodeOriginal(contentsOf: url) }
+        guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        func decode(_ mode: CFString) -> CGImage? {
+            CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                mode: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: 3200,
+            ] as CFDictionary)
+        }
+        let embedded = decode(kCGImageSourceCreateThumbnailFromImageIfAbsent)
+        if let embedded, max(embedded.width, embedded.height) >= 1600 { return embedded }
+        guard !Task.isCancelled else { return nil }
+        return decode(kCGImageSourceCreateThumbnailFromImageAlways) ?? embedded
     }
 
     /// A thumbnail of the photo from ImageIO: one embedded in the file, else from the image itself.
@@ -566,7 +682,7 @@ final class LibraryModel {
         saveNow()
         let panel = NSOpenPanel()
         panel.title = "Open Project"
-        panel.allowedContentTypes = [Self.projectType, .json]
+        panel.allowedContentTypes = Self.openableProjectTypes
         present(panel) { url in
             self.load(from: url)
             self.rememberProject(url)
@@ -624,6 +740,7 @@ final class LibraryModel {
         primarySelection = nil
         selection = []
         thumbnails = [:]
+        thumbnailCache.removeAllObjects()
         resolvedURLs = [:]
         step = .importing
         do {
@@ -668,5 +785,28 @@ final class LibraryModel {
             status = "Couldn't save the project: \(error.localizedDescription)"
             logger.error("Could not save the project: \(error.localizedDescription, privacy: .public)")
         }
+    }
+}
+
+/// One decoder per culling session limits peak memory even when a key repeats.
+actor ImportPreviewCache {
+    private let images = NSCache<NSUUID, CGImage>()
+
+    init() {
+        images.countLimit = 5
+        images.totalCostLimit = 128 << 20
+    }
+
+    func cached(_ id: UUID) -> CGImage? {
+        images.object(forKey: id as NSUUID)
+    }
+
+    func image(id: UUID, bookmark: Data, fullSize: Bool = false) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        if fullSize { return LibraryModel.importPreview(bookmark, fullSize: true) }
+        if let image = cached(id) { return image }
+        guard let image = LibraryModel.importPreview(bookmark) else { return nil }
+        images.setObject(image, forKey: id as NSUUID, cost: image.bytesPerRow * image.height)
+        return image
     }
 }

@@ -3,7 +3,7 @@ import simd
 import Testing
 @testable import SpektraEngine
 
-@Test(arguments: goldenCases)
+@Test(.tags(.parity), arguments: goldenCases)
 func scanMatchesPythonBeforeGamutCompression(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     let gpu = try GPU()
@@ -19,7 +19,7 @@ func scanMatchesPythonBeforeGamutCompression(caseName: String) throws {
 
 /// The Portra chart's `cmy_print` scanned into each other output space Spektrafilm offers: its
 /// matrices, C_max table and transfer function.
-@Test(arguments: ["DCI-P3", "Display P3", "Adobe RGB (1998)", "ITU-R BT.2020", "ProPhoto RGB", "ACES2065-1"])
+@Test(.tags(.parity), arguments: ["DCI-P3", "Display P3", "Adobe RGB (1998)", "ITU-R BT.2020", "ProPhoto RGB", "ACES2065-1"])
 func scanMatchesPythonInOutputSpace(space: String) throws {
     let caseName = "chart-kodak_portra_400-kodak_portra_endura"
     let golden = try GoldenCase(caseName)
@@ -39,7 +39,7 @@ func scanMatchesPythonInOutputSpace(space: String) throws {
 }
 
 /// The whole deterministic chain, `rgb_in → rgb_out`, also as 8-bit values.
-@Test(arguments: goldenCases)
+@Test(.tags(.parity), arguments: goldenCases)
 func chainMatchesPython(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     let gpu = try GPU()
@@ -64,7 +64,7 @@ func chainMatchesPython(caseName: String) throws {
 
 /// The filming steps' half-float intermediates (the app's) against full floats (which the parity
 /// tests check against Python), through the whole chain on the photo, as 8-bit values.
-@Test(arguments: goldenCases.filter { $0.hasPrefix("photo") })
+@Test(.tags(.parity), arguments: goldenCases.filter { $0.hasPrefix("photo") })
 func halfFloatIntermediatesMatchFullFloats(caseName: String) throws {
     let golden = try GoldenCase(caseName)
     let (gpu, tables) = (try GPU(), try Tables.load())
@@ -84,7 +84,7 @@ func halfFloatIntermediatesMatchFullFloats(caseName: String) throws {
 
 /// The LUT creator's QA oracle: ΔE2000 between this chain and Python on its 50k random sRGB
 /// samples, read as its metric reads them (clipped to [0, 1], sRGB → XYZ → L*a*b* under D65).
-@Test(arguments: ["kodak_portra_400-kodak_portra_endura", "kodak_vision3_500t-kodak_2383"]
+@Test(.tags(.parity), arguments: ["kodak_portra_400-kodak_portra_endura", "kodak_vision3_500t-kodak_2383"]
                + chartOnlyPairs.filter { !$0.hasSuffix("-scan") })
 func qaOracleDeltaE(pair: String) throws {
     let caseName = "qa-\(pair)"
@@ -110,7 +110,7 @@ func qaOracleDeltaE(pair: String) throws {
 
 /// Print glare's random field against Python's: both are random, so their statistics compare,
 /// with and without the blur. Before the blur, neighbouring pixels must also be uncorrelated.
-@Test func glareMatchesPythonStatistics() throws {
+@Test(.tags(.parity)) func glareMatchesPythonStatistics() throws {
     let gpu = try GPU()
     func meanAndDeviation(_ values: [Double]) -> (mean: Double, deviation: Double) {
         let mean = values.reduce(0, +) / Double(values.count)

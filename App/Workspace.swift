@@ -22,10 +22,24 @@ struct WorkspaceView: View {
             }
         }
         .frame(minWidth: 820, minHeight: 560)
+        // File › Open Without Importing…: photos, or a folder for the photos in it, opened together
+        // on the toolbar's strip of thumbnails and left out of the project. Starting in the app's
+        // folder, this panel alone: the panels below are outside it.
+        .fileImporter(isPresented: $model.isImporting, allowedContentTypes: [.image, .folder],
+                      allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls):
+                model.open(urls)
+                library.showOpenedTogether()
+            case .failure(let error): model.importFailed(error)
+            }
+        }
+        .fileDialogDefaultDirectory(PhotoModel.homeFolder)
         .fileExporter(isPresented: $model.isExportingLUT, item: model.lutFile, contentTypes: [PhotoModel.cubeType],
                       defaultFilename: model.lutFile?.title) { model.lutExported($0) }
-        // The LUT panel's note, for it alone: the panels below are outside it.
-        .fileDialogMessage(model.lutFile?.message ?? "")
+        // The LUT panel's note, while it's the one open: the photos' panel is inside this too, and
+        // the LUT's file stays after its export. The panels below are outside it.
+        .fileDialogMessage(model.isExportingLUT ? (model.lutFile?.message ?? "") : "")
         .fileExporter(isPresented: $model.isSavingPreset, item: model.presetFile, contentTypes: [.json],
                       defaultFilename: model.presetFile?.filename) { model.presetSaved($0) }
         .fileImporter(isPresented: $model.isImportingPreset, allowedContentTypes: [.json]) { result in
@@ -42,6 +56,11 @@ struct WorkspaceView: View {
             }
         }) {
             ImportOptions().environment(library)
+        }
+        .sheet(isPresented: Bindable(library).showsAICull) {
+            AICullSheet()
+                // Its run goes on if it's closed, but not unseen: it can't be while it runs.
+                .interactiveDismissDisabled(library.aiCull.isRunning)
         }
         // Here rather than in Edit, so pasting edits and presets in Import can be undone too.
         .onChange(of: undoManager, initial: true) { _, undoManager in
@@ -129,6 +148,11 @@ struct LibraryView: View {
     @State private var isDropTargeted = false
     /// The photo a ⇧-click selects the run from: the last one clicked.
     @State private var selectionAnchor: LibraryItem.ID?
+    /// The grid has the keyboard: for the culling keys, ⌘A, ⌘C, Return and Delete. It takes it as
+    /// Import shows and at a click on a photo, as nothing in the grid takes it otherwise.
+    @FocusState private var gridHasKeyboard: Bool
+    @State private var previewing = false
+    @State private var columns = 1
     @AppStorage("exportScope") private var exportScope = ExportView.Scope.edited.rawValue
 
     var body: some View {
@@ -185,6 +209,10 @@ struct LibraryView: View {
                 ForEach(LibraryModel.Filter.allCases) { Text($0.rawValue).tag($0) }
             }
             .fixedSize()
+            Button("AI Cull", systemImage: "sparkles") { library.showsAICull = true }
+                .disabled(library.items.isEmpty)
+                .help("Let this Mac pick the best frames: the sharpest, best-looking one of each burst")
+            CullFilterMenu()
             Picker("Sort", selection: $library.sort) {
                 ForEach(LibraryModel.Sort.allCases) { Text($0.rawValue).tag($0) }
             }
@@ -200,6 +228,9 @@ struct LibraryView: View {
 
     private var grid: some View {
         let shown = library.shownItems
+        let cellSize = library.thumbnailSize
+        let active = shown.firstIndex { $0.id == library.primarySelection && library.selection.contains($0.id) }
+            ?? shown.firstIndex { library.selection.contains($0.id) }
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: library.thumbnailSize), spacing: 14)], spacing: 14) {
@@ -215,12 +246,43 @@ struct LibraryView: View {
                                 } else {
                                     select(item, in: shown, modifiers: event?.modifierFlags ?? [])
                                 }
+                                gridHasKeyboard = true
                             }
                             .contextMenu { menu(for: item) }
                             .id(item.id)
                     }
                 }
+                .onGeometryChange(for: Int.self) { geometry in
+                    max(1, Int((geometry.size.width + 14) / (cellSize + 14)))
+                } action: { columns = $0 }
                 .padding(14)
+            }
+            .scrollDisabled(previewing)
+            .onChange(of: library.primarySelection) { _, id in
+                guard let id, library.selection == [id] else { return }
+                selectionAnchor = id
+                proxy.scrollTo(id)
+            }
+            .onChange(of: shown.map(\.id)) { previous, visible in
+                // A new mark can hide this frame. Continue at its old position.
+                guard previewing, let id = library.primarySelection, !visible.contains(id) else { return }
+                guard !visible.isEmpty, let index = previous.firstIndex(of: id) else {
+                    previewing = false
+                    return
+                }
+                select(shown[min(index, visible.count - 1)], in: shown, modifiers: [])
+            }
+            .overlay {
+                if previewing, let active {
+                    ImportPreview(item: shown[active], index: active, count: shown.count,
+                                  neighbours: [active + 1, active - 1].filter(shown.indices.contains).map { shown[$0] }) { offset in
+                        library.moveInGrid(by: offset, among: shown)
+                        gridHasKeyboard = true
+                    } close: {
+                        previewing = false
+                        gridHasKeyboard = true
+                    }
+                }
             }
             .onAppear {
                 if let id = library.primarySelection, library.selection.contains(id) {
@@ -229,17 +291,46 @@ struct LibraryView: View {
             }
         }
         .background(.black.opacity(0.03))
+        .focusable()
+        .focusEffectDisabled()
+        .focused($gridHasKeyboard)
+        .onAppear { gridHasKeyboard = true }
+        .onMoveCommand { direction in
+            switch direction {
+            case .left: library.moveInGrid(by: -1, among: shown)
+            case .right: library.moveInGrid(by: 1, among: shown)
+            case .up: library.moveInGrid(by: -columns, among: shown)
+            case .down: library.moveInGrid(by: columns, among: shown)
+            default: break
+            }
+        }
+        .onKeyPress(.space, phases: .down) { press in
+            guard press.modifiers.subtracting(.capsLock).isEmpty, let active else { return .ignored }
+            if !previewing {
+                // Preview marks always apply to just the displayed frame.
+                select(shown[active], in: shown, modifiers: [])
+            }
+            previewing.toggle()
+            return .handled
+        }
+        .onKeyPress(.escape) {
+            guard previewing else { return .ignored }
+            previewing = false
+            return .handled
+        }
         .onKeyPress(characters: ["a"]) { press in
+            guard !previewing else { return .handled }
             guard press.modifiers == .command else { return .ignored }
             library.selection = Set(shown.map(\.id))
             return .handled
         }
+        .cullingKeys()
         .onKeyPress(.return) {
             guard shown.contains(where: { library.selection.contains($0.id) }) else { return .ignored }
             library.go(to: .edit)
             return .handled
         }
-        .onDeleteCommand { library.remove(library.selection) }
+        .onDeleteCommand { if !previewing { library.remove(library.selection) } }
     }
 
     /// Click selects one, ⌘-click adds or removes, ⇧-click selects the run from the last one clicked.
@@ -270,6 +361,24 @@ struct LibraryView: View {
         Button("Select All") { library.selection = Set(library.shownItems.map(\.id)) }
         Button("Show in Finder") { library.showInFinder(ids) }
         Divider()
+        Menu("Rating") {
+            Button("None") { library.selection = ids; library.setRating(0) }
+            ForEach(1...5, id: \.self) { stars in
+                Button(String(repeating: "★", count: stars)) { library.selection = ids; library.setRating(stars) }
+            }
+        }
+        Menu("Flag") {
+            Button("Pick") { library.selection = ids; library.setFlag(.pick) }
+            Button("Reject") { library.selection = ids; library.setFlag(.reject) }
+            Button("Unflag") { library.selection = ids; library.setFlag(nil) }
+        }
+        Menu("Color Label") {
+            ForEach(LibraryItem.ColorLabel.allCases) { label in
+                Button(label.title) { library.selection = ids; library.setLabel(label) }
+            }
+            Button("None") { library.selection = ids; library.setLabel(nil) }
+        }
+        Divider()
         Button("Copy Edits") { library.selection = ids; library.copyEdits() }
             .disabled(ids.count != 1)
         Button("Paste Edits") { library.selection = ids; library.pasteEdits() }
@@ -290,6 +399,9 @@ struct LibraryView: View {
         HStack(spacing: 14) {
             Text("\(library.shownItems.count) images").fontWeight(.medium)
             Text("\(library.selection.count) selected").foregroundStyle(.secondary)
+            if !library.selection.isEmpty {
+                Text(previewing ? "Space to close" : "Space to preview").foregroundStyle(.secondary)
+            }
             Spacer()
             if library.isImporting { ProgressView().controlSize(.small) }
             Text(library.status).foregroundStyle(.secondary)
@@ -297,6 +409,156 @@ struct LibraryView: View {
         .font(.caption)
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
+    }
+}
+
+/// A temporary view of the original, independent of the photo loaded in Edit.
+private struct ImportPreview: View {
+    @Environment(LibraryModel.self) private var library
+    let item: LibraryItem
+    let index: Int
+    let count: Int
+    let neighbours: [LibraryItem]
+    @State private var cache = ImportPreviewCache()
+    @State private var zoomed = false
+    let move: (Int) -> Void
+    let close: () -> Void
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.ultraThinMaterial)
+                .overlay(Color.black.opacity(0.32))
+                .onTapGesture(perform: close)
+            VStack(spacing: 14) {
+                HStack(spacing: 12) {
+                    Button("Previous photo", systemImage: "chevron.left") { move(-1) }
+                        .disabled(index == 0)
+                    Text("\(index + 1) / \(count)").monospacedDigit().foregroundStyle(.secondary)
+                    Button("Next photo", systemImage: "chevron.right") { move(1) }
+                        .disabled(index + 1 == count)
+                    Divider().frame(height: 16)
+                    Text(item.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                    if item.isEdited { Text("Original").foregroundStyle(.secondary) }
+                    Button(zoomed ? "Fit" : "100%") { zoomed.toggle() }
+                        .keyboardShortcut("z", modifiers: [])
+                        .help("Toggle actual pixels (Z). Double-click to inspect a detail, drag to pan.")
+                    Button("Close preview", systemImage: "xmark", action: close)
+                        .help("Close preview (Space or Esc)")
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .padding(.horizontal, 16)
+                .frame(height: 38)
+                .glassEffect(.regular, in: Capsule())
+
+                PreviewPhoto(item: item, neighbours: neighbours, cache: cache, zoomed: $zoomed)
+                    .id(item.id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                CullBar(previewItem: item)
+                    .frame(width: 494, height: 46)
+                    .padding(.horizontal, 8)
+                    .glassEffect(.regular, in: Capsule())
+            }
+            .padding(18)
+        }
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+private struct PreviewPhoto: View {
+    @Environment(LibraryModel.self) private var library
+    @Environment(\.displayScale) private var scale
+    let item: LibraryItem
+    let neighbours: [LibraryItem]
+    let cache: ImportPreviewCache
+    @Binding var zoomed: Bool
+    @State private var image: CGImage?
+    @State private var full: CGImage?
+    @State private var finished = false
+    @State private var failedZoom = false
+    @State private var focus = CGPoint(x: 0.5, y: 0.5)
+    @GestureState private var drag = CGSize.zero
+
+    var body: some View {
+        ZStack {
+            if let picture = full ?? image ?? library.thumbnails[item.id] {
+                GeometryReader { geometry in
+                    let bounds = geometry.size
+                    let pixels = CGSize(width: picture.width, height: picture.height)
+                    let ratio = full == nil ? min(bounds.width / pixels.width, bounds.height / pixels.height) : 1 / scale
+                    let size = CGSize(width: pixels.width * ratio, height: pixels.height * ratio)
+                    let origin = offset(size, in: bounds, by: drag)
+                    Image(decorative: picture, scale: scale)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: size.width, height: size.height)
+                        .offset(x: origin.x, y: origin.y)
+                        .accessibilityLabel(item.name)
+                        .frame(width: bounds.width, height: bounds.height, alignment: .topLeading)
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 2) { point in
+                            if !zoomed {
+                                focus = CGPoint(x: (point.x - origin.x) / max(1, size.width),
+                                                y: (point.y - origin.y) / max(1, size.height))
+                            }
+                            zoomed.toggle()
+                        }
+                        .gesture(DragGesture().updating($drag) { value, state, _ in
+                            state = value.translation
+                        }.onEnded { value in
+                            guard full != nil else { return }
+                            let end = offset(size, in: bounds, by: value.translation)
+                            focus = CGPoint(x: (bounds.width / 2 - end.x) / size.width,
+                                            y: (bounds.height / 2 - end.y) / size.height)
+                        })
+                }
+                .clipped()
+            }
+            if failedZoom || (finished && image == nil && full == nil && !zoomed) {
+                Text(failedZoom ? "Full resolution unavailable" : "Preview unavailable")
+                    .padding(10).background(.regularMaterial, in: Capsule())
+            } else if zoomed ? full == nil : (image == nil && library.thumbnails[item.id] == nil) {
+                ProgressView()
+            }
+        }
+        .task {
+            if let hit = await cache.cached(item.id) {
+                image = hit
+            } else {
+                do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
+                image = await cache.image(id: item.id, bookmark: item.bookmark)
+            }
+            finished = true
+            do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
+            for next in neighbours {
+                guard !Task.isCancelled, !zoomed else { break }
+                _ = await cache.image(id: next.id, bookmark: next.bookmark)
+            }
+        }
+        .task(id: zoomed) {
+            failedZoom = false
+            guard zoomed else {
+                full = nil
+                focus = CGPoint(x: 0.5, y: 0.5)
+                return
+            }
+            do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+            let result = await cache.image(id: item.id, bookmark: item.bookmark, fullSize: true)
+            guard !Task.isCancelled else { return }
+            full = result
+            failedZoom = result == nil
+        }
+    }
+
+    private func offset(_ size: CGSize, in bounds: CGSize, by translation: CGSize) -> CGPoint {
+        func axis(_ length: CGFloat, _ viewport: CGFloat, _ anchor: CGFloat, _ delta: CGFloat) -> CGFloat {
+            let gap = viewport - length
+            guard full != nil, gap < 0 else { return gap / 2 }
+            return (max(gap, min(0, viewport / 2 - anchor * length + delta)) * scale).rounded() / scale
+        }
+        return CGPoint(x: axis(size.width, bounds.width, focus.x, translation.width),
+                       y: axis(size.height, bounds.height, focus.y, translation.height))
     }
 }
 
@@ -324,6 +586,9 @@ struct ThumbnailCell: View {
                 }
             }
             .frame(width: size, height: size * (showsName ? 0.8 : 0.72))
+            // A reject is dimmed, as in Lightroom's grid.
+            .opacity(item.flag == .reject ? 0.45 : 1)
+            .overlay { CullBadges(item: item, isCompact: !showsName) }
             .overlay(alignment: .topTrailing) {
                 if item.isEdited {
                     Image(systemName: "slider.horizontal.3")
@@ -348,7 +613,8 @@ struct ThumbnailCell: View {
         }
         .frame(width: size)
         .contentShape(Rectangle())
-        .onAppear { library.loadThumbnail(for: item) }
+        .onAppear { library.showThumbnail(for: item) }
+        .onDisappear { library.hideThumbnail(item.id) }
     }
 }
 
@@ -390,7 +656,7 @@ struct ExportView: View {
     @Environment(PhotoModel.self) private var photos
 
     enum Scope: String, CaseIterable, Identifiable {
-        case selected = "Selected Photos", edited = "Edited Photos", all = "All Photos"
+        case selected = "Selected Photos", edited = "Edited Photos", picks = "Picked Photos", all = "All Photos"
         var id: Self { self }
     }
 
@@ -442,7 +708,17 @@ struct ExportView: View {
         switch scope {
         case .selected: library.shownItems.filter { library.selection.contains($0.id) }
         case .edited: library.shownItems.filter(\.isEdited)
+        case .picks: library.shownItems.filter { $0.flag == .pick }
         case .all: library.shownItems
+        }
+    }
+
+    /// What to do about there being nothing to export, for the scope chosen.
+    private var emptyNote: String {
+        switch scope {
+        case .selected: "Select photos in Import: ⌘-click to add one, ⇧-click for a run, ⌘A for all."
+        case .picks: "Flag photos as picks first: P in Import or Edit."
+        case .edited, .all: library.isFilteringByCull ? "The Cull filter hides every photo." : "Edit a photo first."
         }
     }
 
@@ -508,9 +784,7 @@ struct ExportView: View {
         .overlay {
             if jobs.isEmpty {
                 ContentUnavailableView("Nothing to export", systemImage: "photo.on.rectangle",
-                                       description: Text(scope == .selected
-                                                         ? "Select photos in Import: ⌘-click to add one, ⇧-click for a run, ⌘A for all."
-                                                         : "Edit a photo first."))
+                                       description: Text(emptyNote))
             }
         }
     }

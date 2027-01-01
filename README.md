@@ -25,7 +25,7 @@
   <a href="ACCESSIBILITY.md">Accessibility</a>
 </p>
 
-![SpektraMac with a photo open: the photo on the left, the film settings on the right](docs/images/screenshot.webp)
+![SpektraMac with a folder of photos open: the photo on the left, a strip of the folder's photos in the toolbar, the print settings on the right](docs/images/screenshot.webp)
 
 ## Film looks
 
@@ -60,6 +60,9 @@ film itself) and its scan.
   its menu to see it on the photo, or click the photo to compare it with the original.
 - **Your files.** Opens camera RAW (developed linearly, as Spektrafilm does), HEIC, JPEG, TIFF and PNG. Saves JPEG,
   or 16-bit TIFF and PNG, in Display P3, keeping the camera's metadata and recording the edit in the file.
+- **A folder at a time.** Open several photos or a folder and go through them on a strip of thumbnails in the
+  toolbar, or with ← and →, by when they were taken or by name. Each photo keeps its own look, exposure and crop,
+  after quitting too, and your photos themselves are never changed.
 - **Reuse.** Presets, defaults for each film, and 3D LUT export (`.cube`, sRGB) for other apps.
 
 <table>
@@ -143,8 +146,8 @@ There's no download yet. You need macOS 27 or newer and [Xcode 27](https://devel
 | `App/` | SwiftUI app |
 | `Engine/` | `SpektraEngine` Swift package (Metal shaders, host code, tests) and the `spektra-cli` tool |
 | `Engine/Sources/SpektraEngine/Resources/` | Film and paper profiles and spectral tables exported from Spektrafilm |
-| `tools/` | Python scripts that export that data from Spektrafilm and make the parity tests' reference data and the porting report; shell scripts that time renders and saves against a baseline, and compare SpektraMac with newer Spektrafilm commits |
-| `docs/` | User guide, and how the port compares with Spektrafilm |
+| `tools/` | Python scripts that export that data from Spektrafilm, make the parity tests' reference data and the porting report, and hold an agent's merge of a pull request that changes the tests; shell scripts that run the tests, time renders and saves against a baseline, and compare SpektraMac with newer Spektrafilm commits |
+| `docs/` | User guide, design decisions, and how the port compares with Spektrafilm |
 
 To run the tests or send a change, see [CONTRIBUTING.md](CONTRIBUTING.md). See the
 [releases](https://github.com/nainajnahO/SpektraMac/releases) for what's changed and the
@@ -160,6 +163,14 @@ under CC BY-SA 4.0.
 The [spektrafilm-rs](https://github.com/turbasvin/spektrafilm-rs) Rust port was used as a reference for structuring
 the GPU stages.
 
-Photo, in the public domain:
+Photos, in the public domain:
 [Artemis II at Launch Pad 39B](https://commons.wikimedia.org/wiki/File:Sun_sets_on_Full_Artemis_II_Stack_at_Launch_Pad_39B_(Artemis_II_at_the_pad_sunsetting_jet_in_background_01292026_9).jpg)
-by NASA/Sam Lott.
+by NASA/Sam Lott; in the screenshot's strip, Artemis II's
+[rollout](https://commons.wikimedia.org/wiki/File:Artemis_II_(KSC-01172026-Artemis_II_Rollout-4).jpg) and
+[launch](https://commons.wikimedia.org/wiki/File:Artemis_II_Launch_(KSC-04012026-Artemis_II_Launch-1).jpg) by
+NASA/Brandon Hancock, its [recovery](https://commons.wikimedia.org/wiki/File:Artemis_II_Recovery_(55198811582_9032c9d84c_o).jpg)
+by NASA/Joel Kowsky, and [Home, Sweet Home](https://commons.wikimedia.org/wiki/File:Home,_Sweet_Home_(art002e009274).jpg),
+[Earth Selfie](https://commons.wikimedia.org/wiki/File:Earth_Selfie_(art002e025219).jpg),
+[A Mesmerizing Moon](https://commons.wikimedia.org/wiki/File:A_Mesmerizing_Moon_(art002e014195).jpg) and
+[Artemis II Approaches the Moon](https://commons.wikimedia.org/wiki/File:Artemis_II_Approaches_the_Moon_(art002e024097).jpg)
+by NASA.

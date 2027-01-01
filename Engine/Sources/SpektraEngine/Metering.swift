@@ -24,8 +24,8 @@ struct MeteringRegions: Sendable {
     /// Runs Vision on `image`, an upright view of the photo exposed so dim scenes are readable:
     /// about 30 ms for a 1024 px view on an M1 Pro once Vision has loaded its models
     /// (``loadModels()``). The blocking `VNImageRequestHandler` rather than Vision's async
-    /// requests: the engine waits on its own serial queue, and an `await` in ``Engine/open(_:)``
-    /// would let a waiting render in while no photo is open.
+    /// requests: the engine waits on its own serial queue, and an `await` in
+    /// ``Engine/open(_:framed:)`` would let a waiting render in while no photo is open.
     init(finding image: CGImage) throws {
         let people = VNGeneratePersonSegmentationRequest()
         // The balanced mask meters people within 0.04 EV of the accurate one (eight photos with

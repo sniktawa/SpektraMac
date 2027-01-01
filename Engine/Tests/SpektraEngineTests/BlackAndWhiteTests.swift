@@ -83,7 +83,7 @@ private func run(_ caseName: String, from input: String,
     return gpu.download(try gpu.run { stage(simulation, texture, $0) })
 }
 
-@Test(arguments: blackAndWhiteCases.filter { $0.hasPrefix("chart") })
+@Test(.tags(.parity), arguments: blackAndWhiteCases.filter { $0.hasPrefix("chart") })
 func blackAndWhiteFilmingLUTMatchesDev(caseName: String) throws {
     let golden = try BlackAndWhiteCase(caseName)
     let lut = filmingTCLUT(film: golden.film, parameters: golden.parameters, tables: try Tables.load(),
@@ -92,28 +92,28 @@ func blackAndWhiteFilmingLUTMatchesDev(caseName: String) throws {
     expectParity(difference.maxRelative, below: 1e-6, "compressed tc LUT max rel", case: caseName)
 }
 
-@Test(arguments: blackAndWhiteCases)
+@Test(.tags(.parity), arguments: blackAndWhiteCases)
 func blackAndWhiteExposeMatchesDev(caseName: String) throws {
     let result = try run(caseName, from: "rgb_pre") { $0.encodeExpose($1, on: $2) }
     let difference = Difference(result, try tap(caseName, "log_e_film").pixels, floor: 1)
     expectParity(difference.maxAbsolute, below: 2e-5, "log_e_film max abs", case: caseName)
 }
 
-@Test(arguments: blackAndWhiteCases)
+@Test(.tags(.parity), arguments: blackAndWhiteCases)
 func blackAndWhiteDevelopMatchesDev(caseName: String) throws {
     let result = try run(caseName, from: "log_e_film") { $0.encodeDevelop($1, on: $2) }
     let difference = Difference(result, try tap(caseName, "cmy_film").pixels, floor: 1)
     expectParity(difference.maxAbsolute, below: hasPhotoEffects(caseName) ? 5e-2 : 4e-6, "cmy_film max abs", case: caseName)
 }
 
-@Test(arguments: printedCases)
+@Test(.tags(.parity), arguments: printedCases)
 func blackAndWhitePrintExposeMatchesDev(caseName: String) throws {
     let result = try run(caseName, from: "cmy_film") { $0.encodePrintExpose($1, on: $2) }
     let difference = Difference(result, try tap(caseName, "log_e_print").pixels, floor: 1)
     expectParity(difference.maxAbsolute, below: 2e-6, "log_e_print max abs", case: caseName)
 }
 
-@Test(arguments: printedCases)
+@Test(.tags(.parity), arguments: printedCases)
 func blackAndWhitePrintDevelopMatchesDev(caseName: String) throws {
     let result = try run(caseName, from: "log_e_print") { $0.encodePrintDevelop($1, on: $2) }
     let difference = Difference(result, try tap(caseName, "cmy_print").pixels, floor: 1)
@@ -121,7 +121,7 @@ func blackAndWhitePrintDevelopMatchesDev(caseName: String) throws {
 }
 
 /// The whole chain from the exposed input, `rgb_pre → rgb_out`, also as 8-bit values.
-@Test(arguments: blackAndWhiteCases)
+@Test(.tags(.parity), arguments: blackAndWhiteCases)
 func blackAndWhiteChainMatchesDev(caseName: String) throws {
     let result = try run(caseName, from: "rgb_pre") { simulation, input, encoder in
         simulation.encodePrintAndScan(simulation.encodeDevelop(simulation.encodeExpose(input, on: encoder), on: encoder),

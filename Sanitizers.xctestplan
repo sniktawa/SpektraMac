@@ -1,0 +1,49 @@
+{
+  "configurations" : [
+    {
+      "id" : "E70B54EA-7B84-4E6B-B6C9-84B27F528560",
+      "name" : "Address and Undefined Behavior",
+      "options" : {
+        "addressSanitizer" : {
+          "enabled" : true
+        },
+        "undefinedBehaviorSanitizerEnabled" : true
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "codeCoverage" : false,
+    "defaultTestExecutionTimeAllowance" : 600,
+    "environmentVariableEntries" : [
+      {
+        "key" : "SPEKTRA_GOLDEN_REQUIRED",
+        "value" : "1"
+      },
+      {
+        "key" : "UBSAN_OPTIONS",
+        "value" : "halt_on_error=1"
+      }
+    ],
+    "testTimeoutsEnabled" : true
+  },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:Engine",
+        "identifier" : "SpektraEngineTests",
+        "name" : "SpektraEngineTests"
+      }
+    },
+    {
+      "skippedTags" : {
+        "tags" : [ "picture" ]
+      },
+      "target" : {
+        "containerPath" : "container:SpektraMac.xcodeproj",
+        "identifier" : "5E0000000000000000000055",
+        "name" : "SpektraMacTests"
+      }
+    }
+  ],
+  "version" : 1
+}
